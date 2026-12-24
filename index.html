@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ギター演奏判定 YouTube版</title>
+<style>
+/* 設計: 楽譜の紙と黒檀の指板。本文は墨色、アクセントは弦の真鍮色。上から 演奏(TABレーンと採点) → 譜面の取り込み → 編集 */
+:root{
+  --bg:#f4f1ea; --panel:#fffdf8; --ink:#22201c; --muted:#6d675c; --line:#d8d2c4;
+  --accent:#9a6a1c; --accent-ink:#fff; --lane:#2a2622; --lane-line:#6b6152;
+  --good:#2f8f5b; --weak:#b98a1f; --bad:#c4453a; --pending:#8d8576;
+  --display:"Shippori Mincho",serif; --body:"Zen Kaku Gothic New",system-ui,sans-serif;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){color-scheme:dark;
+  --bg:#191714; --panel:#22201c; --ink:#ece7dc; --muted:#a39b8c; --line:#3a352d;
+  --accent:#d6a44a; --accent-ink:#1b1814; --lane:#100f0d; --lane-line:#5a5246;
+  --good:#58b884; --weak:#d9b04a; --bad:#e2675c; --pending:#7d7567;}}
+:root[data-theme="dark"]{color-scheme:dark;
+  --bg:#191714; --panel:#22201c; --ink:#ece7dc; --muted:#a39b8c; --line:#3a352d;
+  --accent:#d6a44a; --accent-ink:#1b1814; --lane:#100f0d; --lane-line:#5a5246;
+  --good:#58b884; --weak:#d9b04a; --bad:#e2675c; --pending:#7d7567;}
+/* 余白は ui-layout-rules の既定スケール(標準プリセット)だけを使う。
+   部品の内側 12〜16 < 同じグループ内 12〜16 < グループ間 32。区切りは枠ではなく余白で作る。 */
+:root{--space-2:2px;--space-4:4px;--space-8:8px;--space-12:12px;--space-16:16px;--space-24:24px;--space-32:32px;--space-40:40px;--space-48:48px;--space-64:64px;--space-80:80px}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.7 var(--body)}
+main{max-width:840px;margin:0 auto;padding:var(--space-24) var(--space-24) var(--space-64);display:flex;flex-direction:column;gap:var(--space-32)}
+@media (min-width:600px){main{padding-inline:var(--space-32)}}
+h1,h2{font-family:var(--display);font-weight:600;text-wrap:balance;margin:0}
+button,select,input{font:inherit;color:inherit}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Shippori+Mincho:wght@600&family=Zen+Kaku+Gothic+New:wght@400;700&display=swap">
+<style>
+#score-title{font-weight:700;font-size:17px}
+#score-src{font-size:12.5px;color:var(--muted);overflow-wrap:anywhere}
+#score-src a{color:var(--accent)}
+
+section{display:flex;flex-direction:column;gap:var(--space-16)}
+h2{font-size:18px;display:flex;align-items:baseline;gap:var(--space-8);flex-wrap:wrap}
+h2 small{font:400 12px var(--body);color:var(--muted)}
+.row{display:flex;flex-wrap:wrap;gap:var(--space-12);align-items:center}
+.btn{border:1px solid var(--line);background:var(--panel);border-radius:8px;padding:var(--space-8) var(--space-16);cursor:pointer;min-height:44px;display:inline-flex;align-items:center;justify-content:center}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink);font-weight:700}
+.btn.big{font-size:17px;padding:var(--space-12) var(--space-24);min-height:48px}
+.btn.on{border-color:var(--bad);color:var(--bad);background:var(--panel)}
+.btn.disabled{opacity:.45;pointer-events:none}
+label.field{display:flex;flex-direction:column;gap:var(--space-4);font-size:12px;color:var(--muted)}
+label.field select,label.field input{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:var(--space-8) var(--space-12);color:var(--ink);min-height:44px}
+label.check{display:flex;align-items:center;gap:var(--space-8);font-size:13px;min-height:44px}
+label.check input{width:20px;height:20px}
+.note{font-size:12.5px;color:var(--muted);margin:0}
+.status{font-size:13px;margin:0}
+.status:empty{display:none}
+.status.err{color:var(--bad)}
+input[type=file]{position:absolute;width:1px;height:1px;opacity:0}
+#lane-wrap{background:var(--lane);border-radius:8px;overflow:hidden;touch-action:pan-y}
+#lane{display:block;width:100%;height:270px;cursor:grab}
+@media (min-width:600px){#lane{height:300px}}
+.tempo{display:flex;align-items:center;gap:var(--space-8);flex-wrap:wrap}
+.tempo .btn{min-width:48px;padding:var(--space-8);font-weight:700}
+.tempo input{width:72px;text-align:center;background:var(--panel);border:1px solid var(--line);border-radius:8px;min-height:44px;font-variant-numeric:tabular-nums}
+.tempo span{font-size:12px;color:var(--muted)}
+.total{display:flex;align-items:baseline;gap:var(--space-8)}
+.total b{font:600 44px/1 var(--display);font-variant-numeric:tabular-nums;color:var(--accent)}
+.total span{color:var(--muted)}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:var(--space-12)}
+.tile{background:var(--panel);border-radius:8px;padding:var(--space-12)}
+.tile b{display:block;font:600 20px var(--display);font-variant-numeric:tabular-nums}
+.tile span{font-size:12px;color:var(--muted)}
+#miss-list{margin:0;padding-left:var(--space-24);font-size:13px}
+textarea{font:12px/1.5 ui-monospace,monospace;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:var(--space-12);width:100%}
+
+/* iPad Air 横向き(1180×820、Safari の表示域は高さ約740)を基準にする。
+   1 画面に「動画 + 操作パネル」と「TABレーン」が同時に収まるよう、高さは表示域に対する割合で決める。 */
+main{max-width:1440px;padding:var(--space-24) var(--space-32) var(--space-64)}
+.stage{display:flex;flex-direction:column;gap:var(--space-16)}
+.top{display:grid;grid-template-columns:auto minmax(0,1fr);gap:var(--space-24);align-items:start}
+#player-wrap{position:relative;height:58vh;height:58dvh;aspect-ratio:16/9;background:var(--lane);border-radius:8px;overflow:hidden;display:flex;align-items:center;justify-content:center;color:#cfc8ba;font-size:13px;text-align:center}
+#player-wrap iframe,#player{position:absolute;inset:0;width:100%;height:100%;border:0}
+.panel{display:flex;flex-direction:column;gap:var(--space-16);min-width:0;max-height:58vh;max-height:58dvh;overflow-y:auto}
+.panel .btn.big{width:100%;min-height:64px;font-size:20px}
+.panel h1{font:700 12px var(--body);color:var(--muted);letter-spacing:.04em}
+.who{display:flex;flex-direction:column;gap:var(--space-4)}
+#lane{height:29vh;height:29dvh;min-height:190px}
+/* 採点結果は演奏が終わってから、TABレーンの上に重ねて出す(演奏中は点数を出さない) */
+.lane-box{position:relative}
+#result{position:absolute;inset:0;border-radius:8px;background:rgba(20,18,16,.94);color:#f4f1ea;padding:var(--space-24);display:none;align-items:center;gap:var(--space-32)}
+#result.show{display:flex}
+#result .total b{color:#e3b65c;font-size:64px}
+#result .total span{color:#cfc8ba}
+#result .tiles{flex:1;grid-template-columns:repeat(5,minmax(0,1fr))}
+#result .tile{background:rgba(255,255,255,.08)}
+#result .tile span{color:#cfc8ba}
+#result .acts{display:flex;flex-direction:column;gap:var(--space-12)}
+#result .btn:not(.primary){background:transparent;border-color:rgba(255,255,255,.4);color:#f4f1ea}
+.below{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:var(--space-32);align-items:start}
+/* 幅が狭い、または高さが足りない画面では縦に積む */
+@media (max-width:839px),(max-height:479px){
+  #result{flex-direction:column;align-items:stretch;gap:var(--space-16);overflow-y:auto}
+  #result .tiles{grid-template-columns:repeat(auto-fit,minmax(120px,1fr))}
+  .top{grid-template-columns:minmax(0,1fr)}
+  #player-wrap{height:auto;width:100%}
+  .panel{max-height:none}
+  #lane{height:250px}
+}
+</style>
+</head>
+<body>
+<main>
+<section class="stage" aria-label="演奏">
+  <div class="top">
+    <div id="player-wrap"><span id="player-hint">下の「動画」にYouTubeのURLを入れると、ここで再生されます。</span><div id="player"></div></div>
+    <aside class="panel">
+      <div class="who">
+        <h1>ギター演奏判定 YouTube版</h1>
+        <div id="score-title"></div>
+        <div id="score-src"></div>
+      </div>
+      <button class="btn primary big" id="btn-judge" type="button">採点スタート</button>
+      <div class="row">
+        <button class="btn" id="btn-watch" type="button">動画を見る</button>
+        <label class="field">速さ
+          <select id="sel-rate"><option value="0.5">50%</option><option value="0.75">75%</option><option value="1" selected>100%</option></select>
+        </label>
+      </div>
+      <p class="status" id="st-judge" role="status"></p>
+      <p class="note">採点中は必ずイヤホンで動画を聴いてください。スピーカーだと動画のギターをマイクが拾い、弾いていなくても正解になります。</p>
+    </aside>
+  </div>
+  <div class="lane-box">
+    <div id="lane-wrap"><canvas id="lane" aria-label="TAB譜。横方向が時間、6本の線が弦、数字がフレット。縦の線が弾くタイミング"></canvas></div>
+    <div id="result" role="status">
+      <div class="total"><b id="r-total">–</b><span>点</span></div>
+      <div class="tiles">
+        <div class="tile"><b id="r-hit">–</b><span>弾けた音</span></div>
+        <div class="tile"><b id="r-miss">–</b><span>外した音</span></div>
+        <div class="tile"><b id="r-dt">–</b><span>タイミング(平均)</span></div>
+        <div class="tile"><b id="r-combo">–</b><span>最大連続</span></div>
+        <div class="tile"><b id="r-weak">–</b><span>弱かった音</span></div>
+      </div>
+      <div class="acts">
+        <button class="btn primary" id="btn-again" type="button">もう一度</button>
+        <button class="btn" id="btn-close-result" type="button">外した所を見る</button>
+      </div>
+    </div>
+  </div>
+</section>
+
+<div class="below">
+<section aria-labelledby="h-video">
+  <h2 id="h-video">動画</h2>
+  <div class="row">
+    <label class="field" style="flex:1 1 240px">YouTubeのURL<input type="url" id="in-video" placeholder="https://www.youtube.com/watch?v=..." autocomplete="off"></label>
+    <button class="btn" id="btn-load-video" type="button">読み込む</button>
+  </div>
+  <p class="status" id="st-video" role="status"></p>
+</section>
+
+<section aria-labelledby="h-sync">
+  <h2 id="h-sync">動画と譜面を合わせる <small id="sync-meta"></small></h2>
+  <div class="row">
+    <button class="btn primary" id="btn-auto" type="button">自動で合わせる</button>
+  </div>
+  <p class="note">動画をスピーカーで流し、その音をマイクで聴いて、譜面の各音が動画の何秒目で鳴るかを記録します。このときだけイヤホンを外し、静かな場所で、動画の音量を上げてください。話し声が多い動画や、譜面の読み違いが多い場合はうまく合いません。</p>
+  <div class="row">
+    <button class="btn" id="btn-here" type="button">今の再生位置を曲の頭にする</button>
+    <label class="field">動画の演奏のテンポ(BPM)<input type="number" id="in-vbpm" min="30" max="240" step="1" value="80" style="width:110px"></label>
+  </div>
+  <p class="note">手で合わせる場合は、動画を曲の最初の音の位置で止めてから「今の再生位置を曲の頭にする」を押し、テンポを入れます。テンポが一定の演奏向けです。</p>
+  <p class="status" id="st-sync" role="status"></p>
+</section>
+
+<section aria-labelledby="h-data">
+  <h2 id="h-data">譜面データ</h2>
+  <textarea id="ta-score" rows="4" placeholder="アーティファクト版の「譜面データをコピー」でコピーした内容を、ここに貼り付けます" aria-label="譜面データ"></textarea>
+  <div class="row">
+    <button class="btn" id="btn-load-score" type="button">貼り付けた譜面を読み込む</button>
+    <button class="btn" id="btn-sample" type="button">サンプル曲に戻す</button>
+    <label class="field">判定タイミングの補正(ミリ秒)<input type="number" id="in-lat" min="-300" max="300" step="10" value="0" style="width:110px"></label>
+  </div>
+  <p class="status" id="st-data" role="status"></p>
+  <p class="note">このページはAIを呼びません。TABのスクショの読み取りは、Claudeのアーティファクト版で行ってください。いつも「遅い」と出る場合は補正に正の数(例: 50)を入れてください。</p>
+</section>
+</div>
+</main>
+<script src="dsp.js"></script>
+<script src="score.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
