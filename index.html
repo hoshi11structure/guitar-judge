@@ -3,132 +3,209 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ギター演奏判定 YouTube版</title>
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="ギター演奏判定">
+<title>ギター演奏判定</title>
+<link rel="icon" href="data:,">
 <style>
-/* 設計: 楽譜の紙と黒檀の指板。本文は墨色、アクセントは弦の真鍮色。上から 演奏(TABレーンと採点) → 譜面の取り込み → 編集 */
+/* 基準: ui-layout-rules(標準の密度) / ui-color-rules / ui-typography-rules。
+   対象は iPad Air 横向き(1180×820、ブラウザの表示域は高さ約 740)。
+   1 画面に「動画 + 操作パネル」と「TABレーン」を同時に収める。 */
+
+/* --- パレット(文脈を持たない色。役割トークンだけが参照する) --- */
 :root{
-  --bg:#f4f1ea; --panel:#fffdf8; --ink:#22201c; --muted:#6d675c; --line:#d8d2c4;
-  --accent:#9a6a1c; --accent-ink:#fff; --lane:#2a2622; --lane-line:#6b6152;
-  --good:#2f8f5b; --weak:#b98a1f; --bad:#c4453a; --pending:#8d8576;
-  --display:"Shippori Mincho",serif; --body:"Zen Kaku Gothic New",system-ui,sans-serif;
+  --neutral-10:#f4f4f4;--neutral-20:#e0e0e0;--neutral-30:#c6c6c6;--neutral-40:#a8a8a8;--neutral-50:#8d8d8d;
+  --neutral-60:#6f6f6f;--neutral-70:#525252;--neutral-80:#393939;--neutral-90:#262626;--neutral-100:#161616;--white:#ffffff;
+  --brand-20:#d0e2ff;--brand-30:#a6c8ff;--brand-40:#78a9ff;--brand-60:#0f62fe;--brand-70:#0043ce;--brand-80:#002d9c;
+  --green-40:#42be65;--green-70:#0e6027;--red-40:#ff8389;--red-70:#a2191f;--yellow-30:#f1c21b;--yellow-70:#684e00;
 }
-@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){color-scheme:dark;
-  --bg:#191714; --panel:#22201c; --ink:#ece7dc; --muted:#a39b8c; --line:#3a352d;
-  --accent:#d6a44a; --accent-ink:#1b1814; --lane:#100f0d; --lane-line:#5a5246;
-  --good:#58b884; --weak:#d9b04a; --bad:#e2675c; --pending:#7d7567;}}
-:root[data-theme="dark"]{color-scheme:dark;
-  --bg:#191714; --panel:#22201c; --ink:#ece7dc; --muted:#a39b8c; --line:#3a352d;
-  --accent:#d6a44a; --accent-ink:#1b1814; --lane:#100f0d; --lane-line:#5a5246;
-  --good:#58b884; --weak:#d9b04a; --bad:#e2675c; --pending:#7d7567;}
-/* 余白は ui-layout-rules の既定スケール(標準プリセット)だけを使う。
-   部品の内側 12〜16 < 同じグループ内 12〜16 < グループ間 32。区切りは枠ではなく余白で作る。 */
-:root{--space-2:2px;--space-4:4px;--space-8:8px;--space-12:12px;--space-16:16px;--space-24:24px;--space-32:32px;--space-40:40px;--space-48:48px;--space-64:64px;--space-80:80px}
+/* --- 役割トークン(ライト) --- */
+:root{
+  color-scheme:light;
+  --color-bg:var(--white);
+  --color-bg-layer:var(--neutral-10);
+  --color-bg-layer-hover:color-mix(in oklab,var(--neutral-10),var(--neutral-20));
+  --color-bg-layer-pressed:var(--neutral-30);
+  --color-bg-selected:var(--neutral-30);
+  --color-border-subtle:var(--neutral-20);
+  --color-border-strong:var(--neutral-50);
+  --color-border-selected:var(--neutral-100);
+  --color-border-focus:var(--brand-60);
+  --color-text:var(--neutral-100);
+  --color-text-secondary:var(--neutral-70);
+  --color-text-disabled:var(--neutral-40);
+  --color-text-inverse:var(--white);
+  --color-text-brand:var(--brand-60);
+  --color-text-danger:var(--red-70);
+  --color-text-success:var(--green-70);
+  --color-text-warning:var(--yellow-70);
+  --color-bg-brand-bold:var(--brand-60);
+  --color-bg-brand-bold-hover:color-mix(in oklab,var(--brand-60),var(--brand-70));
+  --color-bg-brand-bold-pressed:var(--brand-80);
+  --color-bg-disabled:var(--neutral-20);
+  /* TABレーン(部品専用)。映像の隣に置くので、ライトでも暗い面にする */
+  --lane-bg:var(--neutral-100);
+  --lane-string:var(--neutral-60);
+  --lane-text:var(--neutral-30);
+  --lane-line:var(--white);
+  --lane-note:var(--neutral-30);
+  --lane-note-text:var(--neutral-100);
+  --lane-hit:var(--green-40);
+  --lane-miss:var(--red-40);
+  --lane-weak:var(--yellow-30);
+  --result-bg:var(--neutral-100);
+  --result-text:var(--neutral-10);
+  --result-layer:var(--neutral-80);
+}
+/* --- 役割トークン(ダーク)。OS の設定に従う --- */
+@media (prefers-color-scheme:dark){:root{
+  color-scheme:dark;
+  --color-bg:var(--neutral-100);
+  --color-bg-layer:var(--neutral-90);
+  --color-bg-layer-hover:color-mix(in oklab,var(--neutral-90),var(--neutral-80));
+  --color-bg-layer-pressed:var(--neutral-70);
+  --color-bg-selected:var(--neutral-70);
+  --color-border-subtle:var(--neutral-80);
+  --color-border-strong:var(--neutral-50);
+  --color-border-selected:var(--neutral-10);
+  --color-border-focus:var(--white);
+  --color-text:var(--neutral-10);
+  --color-text-secondary:var(--neutral-30);
+  --color-text-disabled:var(--neutral-60);
+  --color-text-inverse:var(--neutral-100);
+  --color-text-brand:var(--brand-40);
+  --color-text-danger:var(--red-40);
+  --color-text-success:var(--green-40);
+  --color-text-warning:var(--yellow-30);
+  --color-bg-brand-bold:var(--brand-40);
+  --color-bg-brand-bold-hover:color-mix(in oklab,var(--brand-40),var(--brand-30));
+  --color-bg-brand-bold-pressed:var(--brand-20);
+  --color-bg-disabled:var(--neutral-80);
+  --lane-bg:var(--neutral-90);
+  --lane-string:var(--neutral-50);
+  --result-bg:var(--neutral-80);
+  --result-layer:var(--neutral-70);
+}}
+/* --- 余白と文字 --- */
+:root{
+  --space-2:2px;--space-4:4px;--space-8:8px;--space-12:12px;--space-16:16px;--space-24:24px;--space-32:32px;--space-40:40px;--space-48:48px;--space-64:64px;--space-80:80px;
+  --font-sans:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Hiragino Sans","Noto Sans JP","Yu Gothic UI",Meiryo,sans-serif;
+  --font-mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  --text-display:600 2rem/2.5rem var(--font-sans);
+  --text-title-section:600 1.25rem/1.75rem var(--font-sans);
+  --text-title-sub:600 1rem/1.5rem var(--font-sans);
+  --text-body:400 0.875rem/1.25rem var(--font-sans);
+  --text-label:500 0.875rem/1.25rem var(--font-sans);
+  --text-caption:400 0.75rem/1rem var(--font-sans);
+  --text-code:400 0.75rem/1rem var(--font-mono);
+}
 *{box-sizing:border-box}
 [hidden]{display:none!important}
-body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.7 var(--body)}
-main{max-width:840px;margin:0 auto;padding:var(--space-24) var(--space-24) var(--space-64);display:flex;flex-direction:column;gap:var(--space-32)}
-@media (min-width:600px){main{padding-inline:var(--space-32)}}
-h1,h2{font-family:var(--display);font-weight:600;text-wrap:balance;margin:0}
-button,select,input{font:inherit;color:inherit}
-:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+body{margin:0;background:var(--color-bg);color:var(--color-text);font:var(--text-body)}
+main{max-width:1440px;margin:0 auto;padding:var(--space-24) var(--space-32) var(--space-64);display:flex;flex-direction:column;gap:var(--space-32)}
+h1,h2,p{margin:0}
+button,select,input,textarea{font:inherit;color:inherit}
+:focus-visible{outline:2px solid var(--color-border-focus);outline-offset:2px}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
-</style>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Shippori+Mincho:wght@600&family=Zen+Kaku+Gothic+New:wght@400;700&display=swap">
-<style>
-#score-title{font-weight:700;font-size:17px}
-#score-src{font-size:12.5px;color:var(--muted);overflow-wrap:anywhere}
-#score-src a{color:var(--accent)}
 
-section{display:flex;flex-direction:column;gap:var(--space-16)}
-h2{font-size:18px;display:flex;align-items:baseline;gap:var(--space-8);flex-wrap:wrap}
-h2 small{font:400 12px var(--body);color:var(--muted)}
-.row{display:flex;flex-wrap:wrap;gap:var(--space-12);align-items:center}
-.btn{border:1px solid var(--line);background:var(--panel);border-radius:8px;padding:var(--space-8) var(--space-16);cursor:pointer;min-height:44px;display:inline-flex;align-items:center;justify-content:center}
-.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink);font-weight:700}
-.btn.big{font-size:17px;padding:var(--space-12) var(--space-24);min-height:48px}
-.btn.on{border-color:var(--bad);color:var(--bad);background:var(--panel)}
-.btn.disabled{opacity:.45;pointer-events:none}
-label.field{display:flex;flex-direction:column;gap:var(--space-4);font-size:12px;color:var(--muted)}
-label.field select,label.field input{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:var(--space-8) var(--space-12);color:var(--ink);min-height:44px}
-label.check{display:flex;align-items:center;gap:var(--space-8);font-size:13px;min-height:44px}
-label.check input{width:20px;height:20px}
-.note{font-size:12.5px;color:var(--muted);margin:0}
-.status{font-size:13px;margin:0}
-.status:empty{display:none}
-.status.err{color:var(--bad)}
-input[type=file]{position:absolute;width:1px;height:1px;opacity:0}
-#lane-wrap{background:var(--lane);border-radius:8px;overflow:hidden;touch-action:pan-y}
-#lane{display:block;width:100%;height:270px;cursor:grab}
-@media (min-width:600px){#lane{height:300px}}
-.tempo{display:flex;align-items:center;gap:var(--space-8);flex-wrap:wrap}
-.tempo .btn{min-width:48px;padding:var(--space-8);font-weight:700}
-.tempo input{width:72px;text-align:center;background:var(--panel);border:1px solid var(--line);border-radius:8px;min-height:44px;font-variant-numeric:tabular-nums}
-.tempo span{font-size:12px;color:var(--muted)}
-.total{display:flex;align-items:baseline;gap:var(--space-8)}
-.total b{font:600 44px/1 var(--display);font-variant-numeric:tabular-nums;color:var(--accent)}
-.total span{color:var(--muted)}
-.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:var(--space-12)}
-.tile{background:var(--panel);border-radius:8px;padding:var(--space-12)}
-.tile b{display:block;font:600 20px var(--display);font-variant-numeric:tabular-nums}
-.tile span{font-size:12px;color:var(--muted)}
-#miss-list{margin:0;padding-left:var(--space-24);font-size:13px}
-textarea{font:12px/1.5 ui-monospace,monospace;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:var(--space-12);width:100%}
-
-/* iPad Air 横向き(1180×820、Safari の表示域は高さ約740)を基準にする。
-   1 画面に「動画 + 操作パネル」と「TABレーン」が同時に収まるよう、高さは表示域に対する割合で決める。 */
-main{max-width:1440px;padding:var(--space-24) var(--space-32) var(--space-64)}
+/* --- 骨格 --- */
 .stage{display:flex;flex-direction:column;gap:var(--space-16)}
 .top{display:grid;grid-template-columns:auto minmax(0,1fr);gap:var(--space-24);align-items:start}
-#player-wrap{position:relative;height:58vh;height:58dvh;aspect-ratio:16/9;background:var(--lane);border-radius:8px;overflow:hidden;display:flex;align-items:center;justify-content:center;color:#cfc8ba;font-size:13px;text-align:center}
+#player-wrap{position:relative;height:58vh;height:58dvh;aspect-ratio:16/9;background:var(--lane-bg);color:var(--lane-text);border-radius:8px;overflow:hidden;display:flex;align-items:center;justify-content:center;text-align:center;padding:var(--space-24)}
 #player-wrap iframe,#player{position:absolute;inset:0;width:100%;height:100%;border:0}
 .panel{display:flex;flex-direction:column;gap:var(--space-16);min-width:0;max-height:58vh;max-height:58dvh;overflow-y:auto}
-.panel .btn.big{width:100%;min-height:64px;font-size:20px}
-.panel h1{font:700 12px var(--body);color:var(--muted);letter-spacing:.04em}
 .who{display:flex;flex-direction:column;gap:var(--space-4)}
-#lane{height:29vh;height:29dvh;min-height:190px}
-/* 採点結果は演奏が終わってから、TABレーンの上に重ねて出す(演奏中は点数を出さない) */
 .lane-box{position:relative}
-#result{position:absolute;inset:0;border-radius:8px;background:rgba(20,18,16,.94);color:#f4f1ea;padding:var(--space-24);display:none;align-items:center;gap:var(--space-32)}
-#result.show{display:flex}
-#result .total b{color:#e3b65c;font-size:64px}
-#result .total span{color:#cfc8ba}
-#result .tiles{flex:1;grid-template-columns:repeat(5,minmax(0,1fr))}
-#result .tile{background:rgba(255,255,255,.08)}
-#result .tile span{color:#cfc8ba}
-#result .acts{display:flex;flex-direction:column;gap:var(--space-12)}
-#result .btn:not(.primary){background:transparent;border-color:rgba(255,255,255,.4);color:#f4f1ea}
+#lane-wrap{background:var(--lane-bg);border-radius:8px;overflow:hidden;touch-action:pan-y}
+#lane{display:block;width:100%;height:29vh;height:29dvh;min-height:190px;cursor:grab}
 .below{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:var(--space-32);align-items:start}
-/* 幅が狭い、または高さが足りない画面では縦に積む */
+section{display:flex;flex-direction:column;gap:var(--space-16);min-width:0}
+/* 幅が狭い、または高さが足りない画面では縦に積む(主な対象ではない) */
 @media (max-width:839px),(max-height:479px){
-  #result{flex-direction:column;align-items:stretch;gap:var(--space-16);overflow-y:auto}
-  #result .tiles{grid-template-columns:repeat(auto-fit,minmax(120px,1fr))}
   .top{grid-template-columns:minmax(0,1fr)}
   #player-wrap{height:auto;width:100%}
   .panel{max-height:none}
   #lane{height:250px}
+  #result{flex-direction:column;align-items:stretch;overflow-y:auto}
+  #result .tiles{grid-template-columns:repeat(auto-fit,minmax(120px,1fr))}
 }
+
+/* --- 文字の役割 --- */
+h1{font:var(--text-title-section);overflow-wrap:anywhere}
+h2{font:var(--text-title-sub)}
+.caption{font:var(--text-caption);color:var(--color-text-secondary);overflow-wrap:anywhere}
+.caption a{color:var(--color-text-brand)}
+.note{font:var(--text-caption);color:var(--color-text-secondary)}
+.status{font:var(--text-body)}
+.status:empty{display:none}
+.status.err{color:var(--color-text-danger)}
+.status.ok{color:var(--color-text-success)}
+
+/* --- 部品 --- */
+.row{display:flex;flex-wrap:wrap;gap:var(--space-12);align-items:flex-end}
+.btn{font:var(--text-label);border:1px solid var(--color-border-strong);background:var(--color-bg-layer);border-radius:8px;padding:var(--space-8) var(--space-16);cursor:pointer;min-height:44px;display:inline-flex;align-items:center;justify-content:center;text-align:center}
+.btn:hover{background:var(--color-bg-layer-hover)}
+.btn:active{background:var(--color-bg-layer-pressed)}
+.btn[aria-pressed="true"]{background:var(--color-bg-selected);border-color:var(--color-border-selected);border-width:2px}
+.btn:disabled{background:var(--color-bg-disabled);color:var(--color-text-disabled);border-color:var(--color-bg-disabled);cursor:default}
+.btn.primary{background:var(--color-bg-brand-bold);border-color:var(--color-bg-brand-bold);color:var(--color-text-inverse)}
+.btn.primary:hover{background:var(--color-bg-brand-bold-hover)}
+.btn.primary:active{background:var(--color-bg-brand-bold-pressed)}
+.btn.primary:disabled{background:var(--color-bg-disabled);border-color:var(--color-bg-disabled);color:var(--color-text-disabled)}
+.btn.big{font:var(--text-title-sub);width:100%;min-height:64px;padding:var(--space-12) var(--space-24)}
+label.field{display:flex;flex-direction:column;gap:var(--space-4);font:var(--text-caption);color:var(--color-text-secondary);min-width:0}
+label.field select,label.field input,textarea{font:var(--text-body);background:var(--color-bg);border:1px solid var(--color-border-strong);border-radius:8px;padding:var(--space-8) var(--space-12);color:var(--color-text);min-height:44px;font-variant-numeric:tabular-nums}
+textarea{font:var(--text-code);width:100%}
+label.check{display:flex;align-items:center;gap:var(--space-8);font:var(--text-label);min-height:44px}
+label.check input{width:20px;height:20px}
+/* パートの選択。選択中は面・枠・チェック印の3つで示す */
+.chips{display:flex;flex-wrap:wrap;gap:var(--space-8)}
+.chip{font:var(--text-label);border:1px solid var(--color-border-strong);background:var(--color-bg);border-radius:8px;padding:var(--space-8) var(--space-12);min-height:44px;cursor:pointer;display:inline-flex;align-items:center;gap:var(--space-4)}
+.chip:hover{background:var(--color-bg-layer-hover)}
+.chip:active{background:var(--color-bg-layer-pressed)}
+.chip[aria-pressed="true"]{background:var(--color-bg-selected);border-color:var(--color-border-selected);border-width:2px}
+.chip[aria-pressed="true"]::before{content:"✓"}
+.chip .tag{font:var(--text-caption);color:var(--color-text-warning)}
+.list{display:flex;flex-direction:column;gap:var(--space-8);margin:0;padding:0;list-style:none}
+.list:empty{display:none}
+.list li{display:flex;gap:var(--space-8);align-items:center}
+.list li > .grow{flex:1;min-width:0}
+.list .btn.song{justify-content:flex-start;text-align:left;flex-direction:column;align-items:flex-start;gap:var(--space-2)}
+
+/* --- 採点結果。動画には重ねず、TABレーンの上にだけ出す --- */
+#result{position:absolute;inset:0;border-radius:8px;background:var(--result-bg);color:var(--result-text);padding:var(--space-24);display:none;align-items:center;gap:var(--space-32)}
+#result.show{display:flex}
+.total{display:flex;align-items:baseline;gap:var(--space-8)}
+.total b{font:var(--text-display);font-variant-numeric:tabular-nums}
+.tiles{flex:1;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--space-12)}
+.tile{background:var(--result-layer);border-radius:8px;padding:var(--space-12);display:flex;flex-direction:column;gap:var(--space-4)}
+.tile b{font:var(--text-title-sub);font-variant-numeric:tabular-nums}
+.tile span{font:var(--text-caption)}
+.acts{display:flex;flex-direction:column;gap:var(--space-12)}
+#result .btn{color:var(--color-text)}
 </style>
 </head>
 <body>
 <main>
 <section class="stage" aria-label="演奏">
   <div class="top">
-    <div id="player-wrap"><span id="player-hint">下の「動画」にYouTubeのURLを入れると、ここで再生されます。</span><div id="player"></div></div>
+    <div id="player-wrap"><p id="player-hint">動画のない曲です。下の「曲」で動画つきの曲を足せます。</p><div id="player"></div></div>
     <aside class="panel">
       <div class="who">
-        <h1>ギター演奏判定 YouTube版</h1>
-        <div id="score-title"></div>
-        <div id="score-src"></div>
+        <p class="caption">ギター演奏判定</p>
+        <h1 id="song-title"></h1>
+        <p class="caption" id="song-src"></p>
       </div>
       <button class="btn primary big" id="btn-judge" type="button">採点スタート</button>
       <div class="row">
-        <button class="btn" id="btn-watch" type="button">動画を見る</button>
+        <button class="btn" id="btn-watch" type="button">聴く</button>
         <label class="field">速さ
           <select id="sel-rate"><option value="0.5">50%</option><option value="0.75">75%</option><option value="1" selected>100%</option></select>
         </label>
+        <label class="check"><input type="checkbox" id="chk-loop"> 繰り返し聴く</label>
       </div>
-      <p class="status" id="st-judge" role="status"></p>
-      <p class="note">採点中は必ずイヤホンで動画を聴いてください。スピーカーだと動画のギターをマイクが拾い、弾いていなくても正解になります。</p>
+      <div class="chips" id="part-chips" role="group" aria-label="練習するパート"></div>
+      <p class="status" id="st-main" role="status"></p>
     </aside>
   </div>
   <div class="lane-box">
@@ -138,12 +215,11 @@ main{max-width:1440px;padding:var(--space-24) var(--space-32) var(--space-64)}
       <div class="tiles">
         <div class="tile"><b id="r-hit">–</b><span>弾けた音</span></div>
         <div class="tile"><b id="r-miss">–</b><span>外した音</span></div>
-        <div class="tile"><b id="r-dt">–</b><span>タイミング(平均)</span></div>
+        <div class="tile"><b id="r-dt">–</b><span>タイミング</span></div>
         <div class="tile"><b id="r-combo">–</b><span>最大連続</span></div>
-        <div class="tile"><b id="r-weak">–</b><span>弱かった音</span></div>
       </div>
       <div class="acts">
-        <button class="btn primary" id="btn-again" type="button">もう一度</button>
+        <button class="btn" id="btn-again" type="button">もう一度</button>
         <button class="btn" id="btn-close-result" type="button">外した所を見る</button>
       </div>
     </div>
@@ -151,44 +227,64 @@ main{max-width:1440px;padding:var(--space-24) var(--space-32) var(--space-64)}
 </section>
 
 <div class="below">
-<section aria-labelledby="h-video">
-  <h2 id="h-video">動画</h2>
-  <div class="row">
-    <label class="field" style="flex:1 1 240px">YouTubeのURL<input type="url" id="in-video" placeholder="https://www.youtube.com/watch?v=..." autocomplete="off"></label>
-    <button class="btn" id="btn-load-video" type="button">読み込む</button>
-  </div>
-  <p class="status" id="st-video" role="status"></p>
+<section aria-labelledby="h-weak">
+  <h2 id="h-weak">苦手なところ</h2>
+  <ul class="list" id="weak-list"></ul>
+  <p class="note" id="weak-note">同じ所を3回以上採点すると、外しやすい所がここに出ます。</p>
+</section>
+
+<section aria-labelledby="h-parts">
+  <h2 id="h-parts">パート</h2>
+  <p class="note">動画かTABレーンを区切りたい位置に合わせてから「ここで区切る」を押します。名前は書き換えられます。</p>
+  <div class="row"><button class="btn" id="btn-split" type="button">ここで区切る</button></div>
+  <ul class="list" id="part-list"></ul>
+  <p class="status" id="st-parts" role="status"></p>
 </section>
 
 <section aria-labelledby="h-sync">
-  <h2 id="h-sync">動画と譜面を合わせる <small id="sync-meta"></small></h2>
+  <h2 id="h-sync">動画と譜面を合わせる</h2>
+  <p class="caption" id="sync-meta"></p>
+  <div class="row"><button class="btn" id="btn-auto" type="button">自動で合わせる</button></div>
+  <p class="note">動画の音をiPadのスピーカーから流し、マイクで聴いて、譜面の各音が動画の何秒目で鳴るかを記録します。静かな場所で、動画の音量を上げてください。話し声が多い動画や、譜面の読み違いが多い場合は合いません。</p>
   <div class="row">
-    <button class="btn primary" id="btn-auto" type="button">自動で合わせる</button>
+    <button class="btn" id="btn-here" type="button">今の位置を最初の音にする</button>
+    <label class="field">動画の演奏のテンポ(BPM)<input type="number" id="in-vbpm" min="30" max="240" step="1" value="60" inputmode="numeric"></label>
   </div>
-  <p class="note">動画をスピーカーで流し、その音をマイクで聴いて、譜面の各音が動画の何秒目で鳴るかを記録します。このときだけイヤホンを外し、静かな場所で、動画の音量を上げてください。話し声が多い動画や、譜面の読み違いが多い場合はうまく合いません。</p>
-  <div class="row">
-    <button class="btn" id="btn-here" type="button">今の再生位置を曲の頭にする</button>
-    <label class="field">動画の演奏のテンポ(BPM)<input type="number" id="in-vbpm" min="30" max="240" step="1" value="80" style="width:110px"></label>
-  </div>
-  <p class="note">手で合わせる場合は、動画を曲の最初の音の位置で止めてから「今の再生位置を曲の頭にする」を押し、テンポを入れます。テンポが一定の演奏向けです。</p>
+  <p class="note">手で合わせる場合は、動画を曲の最初の音の位置で止めてからボタンを押し、テンポを入れます。テンポが一定の演奏向けです。</p>
   <p class="status" id="st-sync" role="status"></p>
 </section>
 
-<section aria-labelledby="h-data">
-  <h2 id="h-data">譜面データ</h2>
-  <textarea id="ta-score" rows="4" placeholder="アーティファクト版の「譜面データをコピー」でコピーした内容を、ここに貼り付けます" aria-label="譜面データ"></textarea>
+<section aria-labelledby="h-songs">
+  <h2 id="h-songs">曲</h2>
+  <ul class="list" id="song-list"></ul>
+  <label class="field">曲名<input type="text" id="in-title" autocomplete="off" placeholder="空なら譜面データの曲名を使います"></label>
+  <label class="field">YouTubeのURL<input type="url" id="in-url" autocomplete="off" placeholder="https://www.youtube.com/watch?v=..."></label>
+  <label class="field">譜面データ<textarea id="ta-score" rows="3" placeholder="アーティファクト版の「譜面データをコピー」でコピーした内容を貼り付けます"></textarea></label>
+  <div class="row"><button class="btn" id="btn-add" type="button">この曲を追加</button></div>
+  <p class="status" id="st-songs" role="status"></p>
+  <p class="note">一度追加した曲は、このiPadのブラウザの中に自動で保存されます。次からは一覧から選ぶだけです。</p>
+</section>
+
+<section aria-labelledby="h-set">
+  <h2 id="h-set">設定とデータ</h2>
   <div class="row">
-    <button class="btn" id="btn-load-score" type="button">貼り付けた譜面を読み込む</button>
-    <button class="btn" id="btn-sample" type="button">サンプル曲に戻す</button>
-    <label class="field">判定タイミングの補正(ミリ秒)<input type="number" id="in-lat" min="-300" max="300" step="10" value="0" style="width:110px"></label>
+    <label class="field">ギターを聞くマイク<select id="sel-mic"><option value="">自動(本体のマイクを優先)</option></select></label>
+    <label class="field">判定タイミングの補正(ミリ秒)<input type="number" id="in-lat" min="-300" max="300" step="10" value="0" inputmode="numeric"></label>
   </div>
+  <p class="note">いつも「遅い」と出る場合は、補正に正の数(例: 50)を入れてください。</p>
+  <div class="row">
+    <button class="btn" id="btn-export" type="button">全データを書き出す</button>
+    <button class="btn" id="btn-import" type="button">貼り付けたデータを読み込む</button>
+  </div>
+  <label class="field">書き出し・読み込み用<textarea id="ta-data" rows="3" placeholder="書き出したデータがここに出ます。読み込む時はここに貼り付けます"></textarea></label>
   <p class="status" id="st-data" role="status"></p>
-  <p class="note">このページはAIを呼びません。TABのスクショの読み取りは、Claudeのアーティファクト版で行ってください。いつも「遅い」と出る場合は補正に正の数(例: 50)を入れてください。</p>
+  <p class="note">このページはAIを呼びません。マイクの音はこのiPadの中で処理し、送信も保存もしません。ブラウザの保存データは消えることがあるので、ときどき書き出してメモなどに控えてください。</p>
 </section>
 </div>
 </main>
 <script src="dsp.js"></script>
 <script src="score.js"></script>
+<script src="store.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
