@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>実機検証 - ギター演奏判定</title>
+<title>実機検証(2回目) - ギター演奏判定</title>
 <style>
 /* 設計: 楽譜の紙と黒檀の指板。本文は墨色、アクセントは弦の真鍮色。上から 演奏(TABレーンと採点) → 譜面の取り込み → 編集 */
 :root{
@@ -67,68 +67,62 @@ textarea{font:12px/1.5 ui-monospace,monospace;color:var(--ink);background:var(--
 <body>
 <main>
 <header>
-  <h1>実機検証</h1>
-  <p class="note">本体を作る前に、このiPadとイヤホンで前提が成り立つかを確かめるページです。上から順に進めて、最後の「結果をコピー」の内容をClaudeに貼ってください。音は端末の中で処理し、送信も保存もしません。</p>
+  <h1>実機検証(2回目)</h1>
+  <p class="note">確かめるのは3つです。本体マイクのまま音をイヤホンから出せる設定があるか、動画を無音にすれば本体マイクでギターを最後まで聞き取れるか、マイクを止めたら音がイヤホンに戻るか。上から順に進めて、最後の「結果をコピー」の内容をClaudeに貼ってください。音は端末の中で処理し、送信も保存もしません。</p>
 </header>
 
 <section>
-  <h2>1. 動画をボタンで再生できるか</h2>
-  <p class="note">Bluetoothイヤホンをつないでから始めてください。練習したい曲の動画URLを入れます。</p>
+  <h2>1. 動画を再生する</h2>
+  <p class="note">Bluetoothイヤホンをつないでから、動画URLを入れて「読み込む」を押し、動画を直接タップして再生してください。</p>
   <div class="row">
     <label class="field" style="flex:1 1 280px">YouTubeのURL<input type="url" id="in-video" placeholder="https://www.youtube.com/watch?v=..." autocomplete="off"></label>
     <button class="btn" id="btn-load" type="button">読み込む</button>
   </div>
   <div id="player-wrap"><div id="player"></div></div>
-  <div class="row">
-    <button class="btn primary" id="btn-play" type="button" disabled>ボタンで再生する</button>
-    <button class="btn" id="btn-pause" type="button" disabled>止める</button>
-    <label class="field">速さ<select id="sel-rate" disabled><option value="0.5">50%</option><option value="0.75">75%</option><option value="1" selected>100%</option></select></label>
-  </div>
   <p class="fact" id="f-video">動画: まだ読み込んでいません</p>
-  <p class="note">動画そのものには触らず、まず「ボタンで再生する」を押してください。再生されなければ、動画を直接1回タップしてから、もう一度ボタンを押します。</p>
-  <fieldset><legend>広告は出ましたか</legend>
-    <div class="choices" data-q="ads"><label><input type="radio" name="ads" value="出なかった">出なかった</label><label><input type="radio" name="ads" value="出た">出た</label></div>
-  </fieldset>
 </section>
 
 <section>
-  <h2>2. マイクを使うと動画の音がどうなるか</h2>
-  <p class="note">動画を再生したまま「マイクを使う」を押し、許可してください。</p>
-  <div class="row">
-    <button class="btn primary" id="btn-mic" type="button">マイクを使う</button>
-    <label class="field">入力に使うマイク<select id="sel-in" disabled><option>マイクを使うと選べます</option></select></label>
-    <label class="field">音声モード<select id="sel-session"><option value="">指定しない</option><option value="play-and-record">再生と録音</option><option value="playback">再生優先</option></select></label>
-  </div>
+  <h2>2. 本体マイクのまま、音をイヤホンから出せるか</h2>
+  <p class="note">動画を再生したまま「マイクを使う」を押して許可し、続けて3つのボタンを順に押します。押すたびに数秒待ってから、動画の音がどこから出ているかを答えてください。</p>
+  <div class="row"><button class="btn primary" id="btn-mic" type="button">マイクを使う</button></div>
   <p class="fact" id="f-mic">マイク: まだ使っていません</p>
   <div id="meter" aria-label="マイクの入力の大きさ"><i></i></div>
-  <fieldset><legend>マイクを使い始めた後、動画の音はどうなりましたか</legend>
-    <div class="choices" data-q="sound"><label><input type="radio" name="sound" value="変わらない">変わらない</label><label><input type="radio" name="sound" value="小さくなった">小さくなった</label><label><input type="radio" name="sound" value="音が悪くなった・途切れる">音が悪くなった・途切れる</label><label><input type="radio" name="sound" value="イヤホンから出なくなった">イヤホンから出なくなった</label></div>
-  </fieldset>
-  <p class="note">次に「入力に使うマイク」をiPad本体のマイクに切り替えてください(一覧にあれば)。音が悪い場合は「音声モード」も変えて試せます。切り替えるたびに、下の質問に答え直してください。</p>
-  <fieldset><legend>本体のマイクに切り替えた後、動画の音はどうなりましたか</legend>
-    <div class="choices" data-q="sound2"><label><input type="radio" name="sound2" value="イヤホンから普通に聞こえる">イヤホンから普通に聞こえる</label><label><input type="radio" name="sound2" value="小さい・音が悪い">小さい・音が悪い</label><label><input type="radio" name="sound2" value="iPadのスピーカーから出た">iPadのスピーカーから出た</label><label><input type="radio" name="sound2" value="本体のマイクが一覧に無い">本体のマイクが一覧に無い</label></div>
-  </fieldset>
+  <div class="row">
+    <button class="btn" data-mode="" type="button" disabled>設定A(指定なし)</button>
+    <button class="btn" data-mode="play-and-record" type="button" disabled>設定B(再生と録音)</button>
+    <button class="btn" data-mode="playback" type="button" disabled>設定C(再生優先)</button>
+  </div>
+  <p class="fact" id="f-mode"></p>
+  <fieldset><legend>設定Aの時、動画の音は</legend><div class="choices"><label><input type="radio" name="modeA" value="イヤホンから普通に聞こえる">イヤホンから普通</label><label><input type="radio" name="modeA" value="イヤホンだが音が悪い">イヤホンだが音が悪い</label><label><input type="radio" name="modeA" value="iPadのスピーカーから出た">iPadのスピーカー</label><label><input type="radio" name="modeA" value="音が出ない">音が出ない</label></div></fieldset>
+  <fieldset><legend>設定Bの時、動画の音は</legend><div class="choices"><label><input type="radio" name="modeB" value="イヤホンから普通に聞こえる">イヤホンから普通</label><label><input type="radio" name="modeB" value="イヤホンだが音が悪い">イヤホンだが音が悪い</label><label><input type="radio" name="modeB" value="iPadのスピーカーから出た">iPadのスピーカー</label><label><input type="radio" name="modeB" value="音が出ない">音が出ない</label></div></fieldset>
+  <fieldset><legend>設定Cの時、動画の音は</legend><div class="choices"><label><input type="radio" name="modeC" value="イヤホンから普通に聞こえる">イヤホンから普通</label><label><input type="radio" name="modeC" value="イヤホンだが音が悪い">イヤホンだが音が悪い</label><label><input type="radio" name="modeC" value="iPadのスピーカーから出た">iPadのスピーカー</label><label><input type="radio" name="modeC" value="音が出ない">音が出ない</label></div></fieldset>
 </section>
 
 <section>
-  <h2>3. ギターの音を拾えるか</h2>
-  <p class="note">動画を止めてから、弦を1本ずつ弾いてください。聞こえた音の高さが出ます。</p>
-  <div id="pitch">–</div>
-  <p class="note">次に「開放弦テストを始める」を押し、6弦から1弦へ順に、開放弦を1本ずつ弾きます。合えば緑になって次へ進みます。進まない弦は「飛ばす」を押してください。</p>
+  <h2>3. 動画を無音にして、ギターを聞き取れるか</h2>
+  <p class="note">「動画を無音で再生する」を押すと、本体マイクに切り替えて動画の音を消します。続けて「開放弦テストを始める」を押し、6弦から1弦へ順に、開放弦を1本ずつはっきり弾いてください。同じ弦を2〜3回弾いても進まない時だけ「飛ばす」を押します。</p>
   <div class="row">
+    <button class="btn primary" id="btn-muted" type="button" disabled>動画を無音で再生する</button>
     <button class="btn primary" id="btn-strings" type="button" disabled>開放弦テストを始める</button>
     <button class="btn" id="btn-skip" type="button" disabled>飛ばす</button>
   </div>
+  <div id="pitch">–</div>
   <div class="strings" id="strings"><span>6弦 E</span><span>5弦 A</span><span>4弦 D</span><span>3弦 G</span><span>2弦 B</span><span>1弦 E</span></div>
-  <p class="note">最後に、イヤホンをしたまま動画を再生し、ギターは弾かずに5秒待ってください。マイクが動画の音を拾っていないかを自動で測ります。</p>
-  <div class="row"><button class="btn" id="btn-bleed" type="button" disabled>動画の音漏れを測る(5秒)</button></div>
-  <p class="fact" id="f-bleed"></p>
+  <p class="fact" id="f-strings"></p>
 </section>
 
 <section>
-  <h2>4. 結果</h2>
+  <h2>4. マイクを止めたら、音がイヤホンに戻るか</h2>
+  <p class="note">「マイクを止めて音を戻す」を押すと、マイクを止めて動画の音を出します。数秒待ってから答えてください。</p>
+  <div class="row"><button class="btn primary" id="btn-stop" type="button" disabled>マイクを止めて音を戻す</button></div>
+  <fieldset><legend>マイクを止めた後、動画の音は</legend><div class="choices"><label><input type="radio" name="after" value="イヤホンから普通に聞こえる">イヤホンから普通</label><label><input type="radio" name="after" value="イヤホンだが音が悪い">イヤホンだが音が悪い</label><label><input type="radio" name="after" value="iPadのスピーカーから出た">iPadのスピーカー</label><label><input type="radio" name="after" value="音が出ない">音が出ない</label></div></fieldset>
+</section>
+
+<section>
+  <h2>5. 結果</h2>
   <div class="row"><button class="btn primary" id="btn-copy" type="button">結果をコピー</button></div>
-  <textarea id="report" rows="14" readonly aria-label="検証結果"></textarea>
+  <textarea id="report" rows="16" readonly aria-label="検証結果"></textarea>
   <p class="note" id="f-copy"></p>
 </section>
 </main>
