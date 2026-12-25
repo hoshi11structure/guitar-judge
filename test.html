@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>実機検証(5回目) - ギター演奏判定</title>
+<title>実機検証(6回目) - ギター演奏判定</title>
 <link rel="icon" href="data:,">
 <style>
 /* --- パレット(文脈を持たない色。役割トークンだけが参照する) --- */
@@ -166,41 +166,58 @@ legend{font:var(--text-label);padding:0;margin-bottom:var(--space-8)}
 .strings span.ng{color:var(--color-text-danger)}
 #log{font:var(--text-code);margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:var(--space-4);font-variant-numeric:tabular-nums}
 #log:empty{display:none}
+#note{font:var(--text-display);font-variant-numeric:tabular-nums}
+#cents-bar{position:relative;height:24px;max-width:640px;background:var(--color-bg-layer);border:1px solid var(--color-border-strong);border-radius:8px}
+#cents-bar::before{content:"";position:absolute;left:50%;top:0;bottom:0;width:2px;background:var(--color-text)}
+#cents-bar i{position:absolute;top:2px;bottom:2px;width:8px;margin-left:-4px;border-radius:4px;background:var(--color-text-brand);left:50%;display:none}
+.scale{display:flex;justify-content:space-between;max-width:640px;font:var(--text-caption);color:var(--color-text-secondary)}
 </style>
 </head>
 <body>
 <main>
 <header>
-  <h1>実機検証(5回目)</h1>
-  <p class="note">iPadで、ギターをチューニングしてから行ってください。確かめるのは、ギターの各弦を正しく聞き取れるかだけです。下の「版」が「5回目用」になっていなければ、ページを読み込み直してください。</p>
+  <h1>実機検証(6回目): チューナーと同じ方式で読めるか</h1>
+  <p class="note">音の高さの読み取りを、チューナーで使われている方式(McLeod Pitch Method)の既存ライブラリ pitchy に置き換えました。設定は弦楽器用チューナー @chordbook/tuner と同じです(はっきり度0.9超だけ採用、約0.19秒ぶんの音を50ミリ秒ごとに調べる)。こちらで足した決まりは「同じ高さが0.15秒続いたら表示する」の1つだけです。下の「版」が「6回目用」になっていなければ、ページを読み込み直してください。</p>
   <p class="fact" id="f-device"></p>
 </header>
 
-<section aria-labelledby="h2s">
-  <h2 id="h2s">1. ギターを聞き取れるか</h2>
-  <p class="note">iPadをいつも練習する位置に置き、「聞き取りを始める」を押します。枠で囲まれた弦の開放弦を、1本ずつはっきり弾いてください。1回弾くと1行出ます。合えば○が付いて次の弦へ進み、ずれていれば何セント低いか高いかが出ます。合わせても進まなければ「飛ばす」を押してください。6本終わった後は、好きな音を弾くと聞こえた高さが出ます。余韻や小さな物音では何も出ないのが正しい動きです。</p>
+<section aria-labelledby="h1s">
+  <h2 id="h1s">1. チューナー</h2>
+  <p class="note">「始める」を押して、弦を1本ずつ弾いてください。順番は自由です。1音ずつ読む方式なので、ほかの弦は手で止めて、1本だけ鳴らしてください。音程のある音だけが表示され、物音では何も出ないのが正しい動きです。</p>
   <div class="row">
-    <button class="btn primary" id="btn-strings" type="button">聞き取りを始める</button>
-    <button class="btn" id="btn-skip" type="button" disabled>飛ばす</button>
-    <button class="btn" id="btn-end" type="button" disabled>聞き取りを終える</button>
+    <button class="btn primary" id="btn-start" type="button">始める</button>
+    <button class="btn" id="btn-end" type="button" disabled>終える</button>
   </div>
+  <div id="note" role="status">–</div>
+  <div id="cents-bar" role="img" aria-label="いちばん近い音からのずれ"><i></i></div>
+  <div class="scale"><span>-50セント(低い)</span><span>0</span><span>+50セント(高い)</span></div>
+  <p class="fact" id="f-read">まだ読み取っていません</p>
+  <p class="fact" id="f-string"></p>
   <div id="meter" role="img" aria-label="マイクの入力の大きさ"><i></i></div>
   <p class="fact" id="f-level">入力: –</p>
-  <div id="heard" role="status">–</div>
-  <div class="strings" id="strings"><span>6弦 E</span><span>5弦 A</span><span>4弦 D</span><span>3弦 G</span><span>2弦 B</span><span>1弦 E</span></div>
-  <ul id="log" aria-label="聞こえた音の記録"></ul>
-  <div class="row"><button class="btn" id="btn-save" type="button" disabled>録音を保存する(任意)</button></div>
-  <p class="note" id="f-save">聞き取りの間の音(最大40秒)を、このiPadの中にだけ録っています。「録音を保存する」を押した時だけファイルになります。そのファイルをこのチャットに添付してもらえると、実物の音で判定を調整できます。</p>
+  <ul id="log" aria-label="読み取った音の記録"></ul>
+</section>
+
+<section aria-labelledby="h2s">
+  <h2 id="h2s">2. 確かめてほしいこと</h2>
+  <fieldset><legend>手持ちのチューナーアプリと同じ弦で見比べると</legend><div class="choices" data-q="tuner"></div></fieldset>
+  <label class="field">違った場合: チューナーアプリの表示(例: 6弦が E2 の -5)<input type="text" id="in-tuner" autocomplete="off"></label>
+  <fieldset><legend>弾かずに歩いたり物音を立てたとき</legend><div class="choices" data-q="walk"></div></fieldset>
+  <fieldset><legend>弾いた弦と表示された音は</legend><div class="choices" data-q="match"></div></fieldset>
 </section>
 
 <section aria-labelledby="h3s">
-  <h2 id="h3s">2. 結果</h2>
-  <div class="row"><button class="btn" id="btn-copy" type="button">結果をコピー</button></div>
+  <h2 id="h3s">3. 結果</h2>
+  <div class="row">
+    <button class="btn" id="btn-copy" type="button">結果をコピー</button>
+    <button class="btn" id="btn-save" type="button" disabled>録音を保存する(任意)</button>
+  </div>
   <label class="field">検証結果<textarea id="report" rows="14" readonly></textarea></label>
   <p class="status" id="f-copy" role="status"></p>
+  <p class="note" id="f-save">読み取りの間の音(最大40秒)を、このiPadの中にだけ録っています。「録音を保存する」を押した時だけファイルになります。読みがおかしい場合に添付してもらえると、実物の音で原因を調べられます。</p>
 </section>
 </main>
-<script src="dsp.js?v=1226c"></script>
-<script src="test.js?v=1226c"></script>
+<script src="vendor/pitchy.js?v=1226d"></script>
+<script src="test.js?v=1226d"></script>
 </body>
 </html>

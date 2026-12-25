@@ -1,25 +1,47 @@
-// test.js: 実機検証ページ(5回目)。ギターの各弦の聞き取りだけを確かめる。弾くたびに、聞こえた高さと大きさを出す。
+// test.js: 実機検証ページ(6回目)。チューナーと同じ方式で音の高さを読めるかだけを確かめる。
+// 高さの読み取りは pitchy(McLeod Pitch Method, MIT)をそのまま使う。こちらでは何も判定しない。
+// 設定は弦楽器用チューナー @chordbook/tuner の既定値に合わせた: はっきり度 0.9 超だけ採用、バッファ 8192、50 ミリ秒ごと、
+// 入力は低域・高域を切ってから調べる。こちらで変えたのは2点: 周波数の範囲(ギター用に 60〜1400Hz)と、
+// 同じ高さが3回(0.15秒)続いてから表示すること(1回だけの読みは出さない)。
 (function () {
   'use strict';
-  const D = self.GT_DSP;
+  const { PitchDetector } = self.Pitchy;
   const $ = (id) => document.getElementById(id);
+  const VERSION = '6回目用 (12/26 d)';
+  const CLARITY = 0.9, MIN_HZ = 60, MAX_HZ = 1400, INTERVAL = 50, MAX_REC = 40;
   const NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+  const OPEN = [{ s: 6, midi: 40 }, { s: 5, midi: 45 }, { s: 4, midi: 50 }, { s: 3, midi: 55 }, { s: 2, midi: 59 }, { s: 1, midi: 64 }];
+  const hzOf = (m) => 440 * Math.pow(2, (m - 69) / 12);
   const noteName = (m) => NAMES[((m % 12) + 12) % 12] + (Math.floor(m / 12) - 1);
   const db = (z) => (z > 1e-6 ? Math.round(20 * Math.log10(z)) : -120);
   const clock = () => new Date().toLocaleTimeString('ja-JP');
-  const OPEN = [40, 45, 50, 55, 59, 64];
-  const MAX_REC = 40;                   // 録音の上限(秒)
-  const VERSION = '5回目用 (12/26 c)';
+  const median = (a) => a.slice().sort((x, y) => x - y)[a.length >> 1];
+  const signed = (n) => (n >= 0 ? '+' : '') + n;
 
   const ua = navigator.userAgent;
   const device = /iPad/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1) ? 'iPad' : /iPhone/.test(ua) ? 'iPhone' : 'その他';
   $('f-device').textContent = `版: ${VERSION} / この端末: ${device}` + (device === 'iPad' ? '' : '(本番で使うのはiPadです。iPadで開き直してください)');
 
-  const state = { events: [], series: [], ignored: 0, mic: { label: null, inputs: [], sr: null, error: null }, strings: OPEN.map(() => ({ result: '未', tries: 0 })), plucks: [], quiet: null, loud: null };
+  const state = { events: [], answers: {}, mic: { label: null, inputs: [], sr: null, error: null, buf: null }, notes: [], frames: 0, accepted: 0, quiet: null, loud: null };
   const note = (text) => { state.events.push(`${clock()} ${text}`); report(); };
 
-  // ---------- マイク ----------
-  let mic = null;
+  // ---------- 回答 ----------
+  const CHOICES = {
+    tuner: ['同じだった(差は10セント以内)', '違った', '比べていない'],
+    walk: ['何も出なかった', '音の名前が出た', '試していない'],
+    match: ['どの弦も合っていた', '合わない弦があった', '表示が出ない弦があった']
+  };
+  for (const box of document.querySelectorAll('[data-q]')) {
+    const q = box.dataset.q;
+    for (const text of CHOICES[q]) {
+      const label = document.createElement('label'), input = document.createElement('input');
+      input.type = 'radio'; input.name = q; input.value = text;
+      input.addEventListener('change', () => { state.answers[q] = text; note(`回答: ${q}=${text}`); });
+      label.append(input, text); box.appendChild(label);
+    }
+  }
+  $('in-tuner').addEventListener('change', () => { state.answers.tunerText = $('in-tuner').value.trim(); report(); });
+
   // マイクを開けなかった理由を、対処が分かる言葉にする
   function micMessage(e) {
     const n = (e && e.name) || '';
@@ -28,12 +50,13 @@
     if (n === 'NotReadableError' || n === 'AbortError') return 'マイクをほかのアプリが使っているようです。通話や録音のアプリを閉じてから、もう一度押してください。';
     return 'マイクを使えませんでした(' + (n || (e && e.message) || '理由不明') + ')。ページを開き直してから、もう一度押してください。';
   }
+
+  // ---------- マイク ----------
+  let mic = null, lastRec = null;
   async function openMic() {
-    if (mic) return mic;
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw new Error('この環境ではマイクを使えません');
     const base = { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
-    // マイクを止めた時に音声モードを再生専用にしているので、開く前に元へ戻す(戻さないと2回目から開けない)。
-    // それでも InvalidStateError になる端末に備え、モードを「再生と録音」に変えて少し待ち、1回だけやり直す。
+    // マイクを止めた時に音声モードを再生専用にしているので、開く前に元へ戻す。だめなら「再生と録音」にして1回やり直す。
     const setMode = (m) => { if (navigator.audioSession) { try { navigator.audioSession.type = m; } catch (e) { /* 指定できない端末 */ } } };
     setMode('auto');
     let stream;
@@ -56,122 +79,98 @@
     const ctx = new (self.AudioContext || self.webkitAudioContext)();
     if (ctx.state === 'suspended') await ctx.resume();
     const src = ctx.createMediaStreamSource(stream);
-    const proc = ctx.createScriptProcessor(2048, 1, 1);
-    const mute = ctx.createGain(); mute.gain.value = 0;
+    // 参照したチューナーと同じ構成: 低域と高域を切ってから、決まった長さの波形を取り出す
+    const highpass = new BiquadFilterNode(ctx, { type: 'highpass', frequency: MIN_HZ });
+    const lowpass = new BiquadFilterNode(ctx, { type: 'lowpass', frequency: MAX_HZ });
+    const size = ctx.sampleRate >= 32000 ? 8192 : 4096;      // 44.1kHz で約0.19秒。16kHz の時は約0.26秒
+    const analyser = new AnalyserNode(ctx, { fftSize: size, smoothingTimeConstant: 0 });
+    src.connect(lowpass); lowpass.connect(highpass); highpass.connect(analyser);
+    // 録音(任意の保存用)と入力の大きさ。高さの読み取りには使わない
+    const proc = ctx.createScriptProcessor(2048, 1, 1), mute = ctx.createGain(); mute.gain.value = 0;
     src.connect(proc); proc.connect(mute); mute.connect(ctx.destination);
-    state.mic.label = track.label; state.mic.sr = ctx.sampleRate;
-    const settings = track.getSettings ? track.getSettings() : {};
-    state.mic.settings = `自動音量調整=${settings.autoGainControl} 雑音抑制=${settings.noiseSuppression} 反響除去=${settings.echoCancellation}`;
-    mic = { ctx, stream, src, proc, an: new D.StreamAnalyzer(ctx.sampleRate), peaks: [], rec: [], recLen: 0, listening: false, quietHist: [] };
-    mic.an.onOnset = onPluck;
-    proc.onaudioprocess = onAudio;
+    state.mic.label = track.label; state.mic.sr = ctx.sampleRate; state.mic.buf = size;
     track.onmute = () => note('マイクの音が止められた(mute)'); track.onunmute = () => note('マイクの音が戻った(unmute)'); track.onended = () => note('マイクが切れた(ended)');
-    note(`マイク開始: ${track.label} / ${state.mic.settings}`);
-    return mic;
+    const m = { ctx, stream, src, analyser, proc, detector: PitchDetector.forFloat32Array(size), input: new Float32Array(size), rec: [], recLen: 0, peak: 0, quietHist: [], timer: 0, cur: null, lastShown: 0 };
+    proc.onaudioprocess = (ev) => {
+      const b = ev.inputBuffer.getChannelData(0); let pk = 0, sq = 0;
+      for (let i = 0; i < b.length; i++) { const a = Math.abs(b[i]); if (a > pk) pk = a; sq += b[i] * b[i]; }
+      m.peak = Math.max(m.peak, pk);
+      m.quietHist.push(Math.sqrt(sq / b.length)); if (m.quietHist.length > 64) m.quietHist.shift();
+      if (m.recLen < MAX_REC * ctx.sampleRate) { m.rec.push(Float32Array.from(b)); m.recLen += b.length; }
+    };
+    m.timer = setInterval(tick, INTERVAL);
+    note(`マイク開始: ${track.label} / ${ctx.sampleRate}Hz / バッファ ${size}`);
+    return m;
   }
   function closeMic() {
     if (!mic) return;
+    clearInterval(mic.timer); finishNote();
     mic.proc.onaudioprocess = null; mic.src.disconnect(); mic.proc.disconnect();
     mic.stream.getTracks().forEach((t) => t.stop());
     mic.ctx.close().catch(() => {});
     lastRec = mic.rec.length ? { chunks: mic.rec, len: mic.recLen, sr: mic.ctx.sampleRate } : lastRec;
-    state.dropped = mic.an.dropped;
     mic = null;
     if (navigator.audioSession) { try { navigator.audioSession.type = 'playback'; } catch (e) { /* 指定できない端末 */ } }
+    $('btn-start').disabled = false; $('btn-end').disabled = true; $('btn-save').disabled = !lastRec;
     note('マイク停止');
   }
-  // ---------- 聞き取り ----------
-  let stringIdx = -1, lastRec = null, frameCount = 0, seriesPeak = 0;
-  function onAudio(ev) {
+
+  // ---------- 読み取り(50ミリ秒ごと) ----------
+  function nearestOpen(hz) {
+    let best = null;
+    for (const o of OPEN) { const c = 1200 * Math.log2(hz / hzOf(o.midi)); if (!best || Math.abs(c) < Math.abs(best.c)) best = { o, c }; }
+    return best;
+  }
+  function tick() {
     if (!mic) return;
-    const block = ev.inputBuffer.getChannelData(0);
-    let peak = 0;
-    for (let i = 0; i < block.length; i++) { const a = Math.abs(block[i]); if (a > peak) peak = a; }
-    mic.an.push(block);
-    const t = mic.an.total / mic.an.sr;
-    mic.peaks.push({ t, peak }); if (mic.peaks.length > 60) mic.peaks.shift();
-    // 静かな時の大きさ: 直近およそ3秒の中で小さい方の値
-    mic.quietHist.push(mic.an.level); if (mic.quietHist.length > 64) mic.quietHist.shift();
-    const sorted = mic.quietHist.slice().sort((a, b) => a - b);
-    state.quiet = db(sorted[Math.floor(sorted.length * 0.1)]);
-    if (mic.listening && mic.recLen < MAX_REC * mic.an.sr) { mic.rec.push(Float32Array.from(block)); mic.recLen += block.length; }
-    // 入力の推移: およそ2秒ごとの最大値を残す(弾き始めとして検出されなくても、音が入っているかが分かる)
-    if (peak > seriesPeak) seriesPeak = peak;
-    if (frameCount % 43 === 42) { if (state.series.length < 40) state.series.push(db(seriesPeak)); seriesPeak = 0; }
-    if (++frameCount % 4 === 0) {
-      $('meter').firstElementChild.style.width = Math.max(0, Math.min(100, (db(peak) + 80) * 1.25)) + '%';
-      $('f-level').textContent = `入力: 今 ${db(peak)}dB / 静かな時 ${state.quiet}dB` + (state.loud != null ? ` / 弾いた時の最大 ${state.loud}dB` : '');
+    mic.analyser.getFloatTimeDomainData(mic.input);
+    const [hz, clarity] = mic.detector.findPitch(mic.input, mic.ctx.sampleRate);
+    const pk = mic.peak; mic.peak = 0;
+    const sorted = mic.quietHist.slice().sort((a, b) => a - b); state.quiet = sorted.length ? db(sorted[Math.floor(sorted.length * 0.1)]) : null;
+    state.frames++;
+    $('meter').firstElementChild.style.width = Math.max(0, Math.min(100, (db(pk) + 80) * 1.25)) + '%';
+    $('f-level').textContent = `入力: 今 ${db(pk)}dB / 静かな時 ${state.quiet == null ? '-' : state.quiet + 'dB'}` + (state.loud != null ? ` / 読み取れた時の最大 ${state.loud}dB` : '');
+    const now = performance.now();
+    if (!(clarity > CLARITY && hz > MIN_HZ && hz < MAX_HZ)) {
+      // 音程として読めない。1秒続いたら表示を消す
+      if (mic.cur && now - mic.cur.last > 300) finishNote();
+      if (now - mic.lastShown > 1000) { $('note').textContent = '–'; $('cents-bar').firstElementChild.style.display = 'none'; $('f-read').textContent = '音程のある音は聞こえていません'; $('f-string').textContent = ''; }
+      return;
     }
+    state.accepted++;
+    if (state.loud == null || db(pk) > state.loud) state.loud = db(pk);
+    // 同じ高さ(±80セント)が続く間を1つの音としてまとめる
+    if (mic.cur && Math.abs(1200 * Math.log2(hz / median(mic.cur.hz))) > 80) finishNote();
+    if (!mic.cur) mic.cur = { at: clock(), hz: [], cl: [], pk: [], last: now, logged: null };
+    mic.cur.hz.push(hz); mic.cur.cl.push(clarity); mic.cur.pk.push(pk); mic.cur.last = now;
+    if (mic.cur.hz.length < 3) return;       // 表示と記録は、同じ高さが3回(0.15秒)続いてから。1回だけの読みは出さない
+    mic.lastShown = now;
+    const midiF = 69 + 12 * Math.log2(hz / 440), midi = Math.round(midiF), cents = Math.round((midiF - midi) * 100), op = nearestOpen(hz);
+    $('note').textContent = `${noteName(midi)}  ${hz.toFixed(1)}Hz`;
+    const dot = $('cents-bar').firstElementChild; dot.style.display = 'block'; dot.style.left = (50 + cents) + '%';
+    $('f-read').textContent = `${noteName(midi)} から ${signed(cents)}セント / はっきり度 ${clarity.toFixed(2)}`;
+    $('f-string').textContent = Math.abs(op.c) <= 300 ? `いちばん近い開放弦: ${op.o.s}弦(${noteName(op.o.midi)} ${hzOf(op.o.midi).toFixed(1)}Hz)より ${Math.abs(Math.round(op.c))}セント${op.c < 0 ? '低い' : '高い'}` : '開放弦の高さからは離れています';
+    if (mic.cur.hz.length === 3) { mic.cur.logged = document.createElement('li'); const log = $('log'); log.prepend(mic.cur.logged); while (log.children.length > 10) log.lastElementChild.remove(); }
+    if (mic.cur.logged) mic.cur.logged.textContent = lineOf(summarize(mic.cur));
   }
-  function onPluck(o, test) {
-    if (!mic || !mic.listening) return;
-    const an = mic.an;
-    let peak = 0;
-    for (const p of mic.peaks) if (p.t >= o.t - 0.03 && p.t <= o.t + 0.3 && p.peak > peak) peak = p.peak;
-    const level = db(peak);
-    const frames = an.frames.filter((f) => f.t >= o.t + 0.17 && f.t <= o.t + 0.3);
-    const g = D.guessPitch(frames);
-    // 「弾いた音」として扱うのは、高さが読めて、その高さの倍音がこの瞬間にはっきり立ち上がったものだけ。
-    // 余韻のゆらぎや小さな物音は数だけ数えて、画面には出さない。
-    const clear = g ? test(g.midi, { hz: g.hz, mates: new Set() }) : null;
-    const isPluck = !!clear && clear.hit && !clear.soft && clear.ratio >= 1.5 && o.rel >= 0.2;
-    const onTarget = stringIdx >= 0 && stringIdx < 6;
-    const r = onTarget ? test(OPEN[stringIdx], { mates: new Set(), repeat: false }) : null;
-    const hit = !!r && r.hit && !r.soft;
-    if (!isPluck && !hit) { state.ignored++; report(); return; }
-    if (state.loud == null || level > state.loud) state.loud = level;
-    const rec = { at: clock(), level, hz: g ? Math.round(g.hz * 10) / 10 : null, name: g ? noteName(g.midi) : null, target: null, hit: null, dev: null, why: '', rel: Math.round(20 * Math.log10(Math.max(o.rel, 1e-6))), sharp: Math.round(o.sharp * 100) / 100 };
-    const last = frames[frames.length - 1];
-    rec.peaks = last ? last.peaks.slice().sort((a, b) => b.m - a.m).slice(0, 6).sort((a, b) => a.f - b.f).map((p) => `${Math.round(p.f)}:${db(p.m)}`).join(' ') : '';
-    let text;
-    if (onTarget) {
-      const want = D.midiToHz(OPEN[stringIdx]), label = `${6 - stringIdx}弦`;
-      rec.target = label; rec.hit = hit; rec.why = r.why || '';
-      rec.dev = g ? Math.round(1200 * Math.log2(g.hz / want)) : null;
-      state.strings[stringIdx].tries++;
-      if (hit) text = `${label} ○ 合っています` + (rec.dev != null && Math.abs(rec.dev) < 100 ? `(${rec.dev >= 0 ? '+' : ''}${rec.dev}セント)` : '');
-      else if (rec.dev == null) text = `${label} × 高さを読めませんでした`;
-      else if (Math.abs(rec.dev) <= 300) text = `${label} × ${Math.abs(rec.dev)}セント${rec.dev < 0 ? '低い' : '高い'}(聞こえた音 ${rec.hz}Hz、合わせる高さ ${want.toFixed(1)}Hz)`;
-      else text = `${label} × 別の音です(聞こえた音 ${rec.name} ${rec.hz}Hz)`;
-      if (hit) { state.strings[stringIdx].result = '○'; nextString(); }
-    } else text = g ? `${rec.name} ${rec.hz}Hz` : '高さ不明';
-    state.plucks.push(rec); if (state.plucks.length > 80) state.plucks.shift();
-    $('heard').textContent = text;
-    const li = document.createElement('li');
-    li.textContent = `${rec.at} 大きさ ${level}dB / ${text}`;
-    const log = $('log'); log.prepend(li); while (log.children.length > 8) log.lastElementChild.remove();
-    report();
+  function summarize(c) {
+    const hz = median(c.hz), midiF = 69 + 12 * Math.log2(hz / 440), midi = Math.round(midiF), op = nearestOpen(hz);
+    return { at: c.at, hz: Math.round(hz * 10) / 10, name: noteName(midi), cents: Math.round((midiF - midi) * 100), clarity: Math.round(median(c.cl) * 100) / 100, level: db(Math.max(...c.pk)), n: c.hz.length, lo: Math.round(Math.min(...c.hz) * 10) / 10, hi: Math.round(Math.max(...c.hz) * 10) / 10, open: Math.abs(op.c) <= 300 ? `${op.o.s}弦${signed(Math.round(op.c))}c` : '-' };
   }
-  function paintStrings() {
-    const spans = $('strings').children;
-    for (let i = 0; i < 6; i++) {
-      const r = state.strings[i].result;
-      spans[i].className = i === stringIdx ? 'now' : r === '○' ? 'ok' : r === '×' ? 'ng' : '';
-      spans[i].textContent = `${6 - i}弦 ${noteName(OPEN[i]).replace(/\d/, '')}` + (r === '○' ? ' ○' : r === '×' ? ' ×' : '');
-    }
+  const lineOf = (s) => `${s.at} ${s.name} ${s.hz}Hz(${signed(s.cents)}セント) / 開放弦 ${s.open} / はっきり度 ${s.clarity} / 大きさ ${s.level}dB / ${(s.n * INTERVAL / 1000).toFixed(1)}秒`;
+  function finishNote() {
+    if (!mic || !mic.cur) return;
+    if (mic.cur.hz.length >= 3) { state.notes.push(summarize(mic.cur)); if (state.notes.length > 60) state.notes.shift(); } else state.short = (state.short || 0) + 1;
+    mic.cur = null; report();
   }
-  function nextString() {
-    stringIdx++;
-    if (stringIdx >= 6) { $('btn-skip').disabled = true; note('開放弦: ' + state.strings.map((s, i) => `${6 - i}弦${s.result}`).join(' ')); }
-    paintStrings();
-  }
-  $('btn-strings').addEventListener('click', async () => {
-    try { await openMic(); } catch (e) { state.mic.error = e.name || e.message; $('f-level').textContent = '入力: ' + micMessage(e); note('マイク失敗 ' + state.mic.error); return; }
-    state.strings = OPEN.map(() => ({ result: '未', tries: 0 })); state.plucks = []; state.loud = null; state.series = []; state.ignored = 0;
-    mic.rec = []; mic.recLen = 0; mic.listening = true; stringIdx = 0;
-    $('log').textContent = ''; $('heard').textContent = '–';
-    $('btn-skip').disabled = false; $('btn-end').disabled = false; $('btn-save').disabled = true;
-    paintStrings(); note('聞き取り開始: マイク=' + state.mic.label);
+
+  $('btn-start').addEventListener('click', async () => {
+    $('btn-start').disabled = true;
+    try { mic = await openMic(); } catch (e) { state.mic.error = e.name || e.message; $('f-read').textContent = micMessage(e); $('btn-start').disabled = false; note('マイク失敗 ' + state.mic.error); return; }
+    state.notes = []; state.frames = 0; state.accepted = 0; state.loud = null; state.short = 0; $('log').textContent = '';
+    $('btn-end').disabled = false; $('btn-save').disabled = true;
   });
-  $('btn-skip').addEventListener('click', () => { if (stringIdx >= 0 && stringIdx < 6) { state.strings[stringIdx].result = '×'; nextString(); report(); } });
-  function endListening() {
-    if (!mic || !mic.listening) return;
-    mic.listening = false; stringIdx = -1;
-    lastRec = mic.rec.length ? { chunks: mic.rec, len: mic.recLen, sr: mic.ctx.sampleRate } : null;
-    $('btn-skip').disabled = true; $('btn-end').disabled = true; $('btn-save').disabled = !lastRec;
-    paintStrings(); note('聞き取り終了');
-  }
-  $('btn-end').addEventListener('click', () => { endListening(); closeMic(); });
+  $('btn-end').addEventListener('click', closeMic);
 
   // ---------- 録音の保存(任意) ----------
   function wavBlob(r) {
@@ -186,26 +185,25 @@
   $('btn-save').addEventListener('click', async () => {
     if (!lastRec) return;
     const file = new File([wavBlob(lastRec)], 'guitar-test.wav', { type: 'audio/wav' });
-    try {
-      if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file] }); $('f-save').textContent = '共有の画面を出しました。「ファイルに保存」を選ぶと保存できます。'; note('録音を共有'); return; }
-    } catch (e) { if (e.name === 'AbortError') return; }
+    try { if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file] }); $('f-save').textContent = '共有の画面を出しました。「ファイルに保存」を選ぶと保存できます。'; note('録音を共有'); return; } }
+    catch (e) { if (e.name === 'AbortError') return; }
     const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = file.name; document.body.appendChild(a); a.click(); a.remove();
     $('f-save').textContent = '保存を始めました。保存先はブラウザのダウンロードです。'; note('録音を保存');
   });
 
-  // ---------- 3. 結果 ----------
+  // ---------- 結果 ----------
   function report() {
     const s = state, L = [];
-    L.push(`【実機検証の結果(5回目)】 版: ${VERSION}`);
+    L.push(`【実機検証の結果(6回目)】 版: ${VERSION}`);
     L.push(`端末: ${device} / 画面: ${screen.width}×${screen.height} / ブラウザ: ${(ua.match(/(CriOS|Version|Chrome|Firefox)\/[\d.]+/) || [ua.slice(0, 60)])[0]}`);
-    L.push(`マイク: ${s.mic.label || '未使用'}${s.mic.sr ? ' / ' + s.mic.sr + 'Hz' : ''}${s.mic.settings ? ' / ' + s.mic.settings : ''}${s.mic.error ? ' / 失敗=' + s.mic.error : ''}`);
+    L.push(`マイク: ${s.mic.label || '未使用'}${s.mic.sr ? ` / ${s.mic.sr}Hz / バッファ ${s.mic.buf}` : ''}${s.mic.error ? ' / 失敗=' + s.mic.error : ''}`);
     L.push(`入力の候補: ${s.mic.inputs.join(' / ') || '-'}`);
-    L.push(`入力の大きさ: 静かな時 ${s.quiet == null ? '-' : s.quiet + 'dB'} / 弾いた時の最大 ${s.loud == null ? '-' : s.loud + 'dB'}`);
-    L.push(`入力の推移(約2秒ごとの最大, dB): ${s.series.join(' ') || '-'}`);
-    L.push(`開放弦: ${s.strings.map((x, i) => `${6 - i}弦${x.result}(${x.tries}回)`).join(' ')}`);
-    L.push(`余韻・物音として無視した数: ${s.ignored}(画面に出す前) + ${mic ? mic.an.dropped : s.dropped || 0}(検出の段階)`);
-    L.push('--- 弾いた音(時刻 / 大きさ / 聞こえた高さ / 目標と判定・ずれ / 伸び・鋭さ / 強い成分 Hz:dB) ---');
-    for (const p of s.plucks) L.push(`${p.at} ${p.level}dB ${p.hz ? `${p.name} ${p.hz}Hz` : '高さ不明'}${p.target ? ` ${p.target}${p.hit ? '○' : '×'}${p.dev != null ? ` ${p.dev >= 0 ? '+' : ''}${p.dev}c` : ''}${p.why ? `(${p.why})` : ''}` : ''} 伸び${p.rel}dB 鋭さ${p.sharp} [${p.peaks}]`);
+    L.push(`方式: pitchy 4.1.0(McLeod Pitch Method) / はっきり度 ${CLARITY} 超 / ${MIN_HZ}〜${MAX_HZ}Hz / ${INTERVAL}ミリ秒ごと`);
+    L.push(`読み取り: ${s.frames}回のうち採用 ${s.accepted}回 / 0.15秒未満で消えた読み ${s.short || 0}回`);
+    L.push(`入力の大きさ: 静かな時 ${s.quiet == null ? '-' : s.quiet + 'dB'} / 読み取れた時の最大 ${s.loud == null ? '-' : s.loud + 'dB'}`);
+    L.push(`チューナーアプリとの比較: ${s.answers.tuner || '未回答'}${s.answers.tunerText ? '(' + s.answers.tunerText + ')' : ''} / 物音: ${s.answers.walk || '未回答'} / 弾いた弦と表示: ${s.answers.match || '未回答'}`);
+    L.push('--- 読み取った音(時刻 / 音 / 中央のHz(最小〜最大) / ずれ / 開放弦との差 / はっきり度 / 大きさ / 長さ) ---');
+    for (const n of s.notes) L.push(`${n.at} ${n.name} ${n.hz}Hz(${n.lo}〜${n.hi}) ${signed(n.cents)}c 開放弦 ${n.open} はっきり度${n.clarity} ${n.level}dB ${(n.n * INTERVAL / 1000).toFixed(1)}秒`);
     L.push('--- 経過 ---');
     L.push(...s.events);
     $('report').value = L.join('\n');
@@ -215,5 +213,5 @@
     try { await navigator.clipboard.writeText($('report').value); $('f-copy').textContent = 'コピーしました。チャットに貼り付けてください。'; }
     catch (e) { $('report').focus(); $('report').select(); $('f-copy').textContent = '自動でコピーできませんでした。枠の中をすべて選んでコピーしてください。'; }
   });
-  paintStrings(); report();
+  report();
 })();
