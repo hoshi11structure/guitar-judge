@@ -146,10 +146,19 @@
   }
   async function openMic() {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw new Error('nomic');
-    // マイクを止めた時に音声モードを再生専用にしているので、開く前に元へ戻す(戻さないと2回目から開けない)
-    if (navigator.audioSession) { try { navigator.audioSession.type = 'auto'; } catch (e) { /* 指定できない端末 */ } }
     const base = { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
-    let stream = await navigator.mediaDevices.getUserMedia({ audio: base });
+    // マイクを止めた時に音声モードを再生専用にしているので、開く前に元へ戻す(戻さないと2回目から開けない)。
+    // それでも InvalidStateError になる端末に備え、モードを「再生と録音」に変えて少し待ち、1回だけやり直す。
+    const setMode = (m) => { if (navigator.audioSession) { try { navigator.audioSession.type = m; } catch (e) { /* 指定できない端末 */ } } };
+    setMode('auto');
+    let stream;
+    try { stream = await navigator.mediaDevices.getUserMedia({ audio: base }); }
+    catch (e) {
+      if (e.name !== 'InvalidStateError') throw e;
+      setMode('play-and-record');
+      await new Promise((r) => setTimeout(r, 400));
+      stream = await navigator.mediaDevices.getUserMedia({ audio: base });
+    }
     let track = stream.getAudioTracks()[0];
     const inputs = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'audioinput' && d.label);
     fillMics(inputs);
