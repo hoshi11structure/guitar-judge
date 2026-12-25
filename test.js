@@ -1,242 +1,234 @@
-// test.js: 実機検証ページ(2回目)。音の経路(音声モード)、無音の動画でのギターの聞き取り、マイク停止後の復帰を確かめる
+// test.js: 実機検証ページ(3回目)。
+// (1) マイク使用中の動画の音の出口 (2) ギターの各弦の聞き取り。弾くたびに、聞こえた高さと大きさを出す。
 (function () {
   'use strict';
   const D = self.GT_DSP;
   const $ = (id) => document.getElementById(id);
-  const events = [];
-  const note = (text) => { events.push(`${new Date().toLocaleTimeString('ja-JP')} ${text}`); report(); };
   const NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
   const noteName = (m) => NAMES[((m % 12) + 12) % 12] + (Math.floor(m / 12) - 1);
-  const db = (z) => (z > 0 ? Math.round(20 * Math.log10(z)) : -100);
-  const env = { ua: navigator.userAgent, wakeLock: 'wakeLock' in navigator, audioSession: 'audioSession' in navigator };
+  const db = (z) => (z > 1e-6 ? Math.round(20 * Math.log10(z)) : -120);
+  const clock = () => new Date().toLocaleTimeString('ja-JP');
+  const OPEN = [40, 45, 50, 55, 59, 64];
+  const MAX_REC = 40;                   // 録音の上限(秒)
+
+  const ua = navigator.userAgent;
+  const device = /iPad/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1) ? 'iPad' : /iPhone/.test(ua) ? 'iPhone' : 'その他';
+  $('f-device').textContent = `この端末: ${device}` + (device === 'iPad' ? '' : '(本番で使うのはiPadです。iPadで開き直してください)');
+
+  const state = { events: [], answers: {}, video: { id: null, error: null, played: false }, mic: { label: null, inputs: [], sr: null, error: null }, strings: OPEN.map(() => ({ result: '未', tries: 0 })), plucks: [], quiet: null, loud: null };
+  const note = (text) => { state.events.push(`${clock()} ${text}`); report(); };
+
+  // ---------- 回答 ----------
+  const CHOICES = {
+    micOn: ['iPadのスピーカーから出た', 'イヤホンから普通に聞こえる', 'イヤホンだが音が悪い', '聞こえない'],
+    noBuds: ['iPadのスピーカーから出た', '聞こえない', '試していない'],
+    after: ['イヤホンから普通に聞こえる', 'イヤホンだが音が悪い', 'iPadのスピーカーから出た', '聞こえない']
+  };
+  for (const box of document.querySelectorAll('[data-q]')) {
+    const q = box.dataset.q;
+    for (const text of CHOICES[q]) {
+      const label = document.createElement('label'), input = document.createElement('input');
+      input.type = 'radio'; input.name = q; input.value = text;
+      input.addEventListener('change', () => { state.answers[q] = text; note(`回答: ${q}=${text}`); });
+      label.append(input, text); box.appendChild(label);
+    }
+  }
 
   // ---------- 1. 動画 ----------
   let player = null;
-  const video = { id: null, error: null, played: false };
-  function videoId(url) {
-    const m = String(url).match(/(?:youtu\.be\/|[?&]v=|\/shorts\/|\/embed\/|\/live\/)([\w-]{11})/);
-    return m ? m[1] : null;
-  }
+  function videoId(url) { const m = String(url).match(/(?:youtu\.be\/|[?&]v=|\/shorts\/|\/embed\/|\/live\/)([\w-]{11})/); return m ? m[1] : null; }
   function loadApi() {
     return new Promise((res, rej) => {
       if (self.YT && self.YT.Player) { res(); return; }
       self.onYouTubeIframeAPIReady = () => res();
-      const s = document.createElement('script');
-      s.src = 'https://www.youtube.com/iframe_api';
-      s.onerror = () => rej(new Error('api'));
+      const s = document.createElement('script'); s.src = 'https://www.youtube.com/iframe_api'; s.onerror = () => rej(new Error('api'));
       document.head.appendChild(s);
     });
   }
   $('btn-load').addEventListener('click', async () => {
     const id = videoId($('in-video').value.trim());
     if (!id) { $('f-video').textContent = '動画: URLから動画を特定できませんでした。YouTubeの動画ページのURLを入れてください。'; return; }
-    video.id = id; video.error = null; video.played = false;
+    state.video = { id, error: null, played: false };
     $('f-video').textContent = '動画: 読み込んでいます…';
-    try { await loadApi(); } catch (e) { $('f-video').textContent = '動画: YouTubeのプレーヤーを読み込めませんでした。通信を確かめてください。'; return; }
+    try { await loadApi(); } catch (e) { $('f-video').textContent = '動画: プレーヤーを読み込めませんでした。通信を確かめてください。'; return; }
     if (player && player.destroy) player.destroy();
     player = new self.YT.Player('player', {
       videoId: id, playerVars: { playsinline: 1, rel: 0 },
       events: {
         onReady: () => { $('f-video').textContent = '動画: 準備できました。動画を直接タップして再生してください。'; },
-        onStateChange: (e) => {
-          if (e.data === self.YT.PlayerState.PLAYING && !video.played) { video.played = true; $('f-video').textContent = '動画: 再生できました。次へ進んでください。'; note('動画の再生開始'); }
-        },
-        onError: (e) => { video.error = e.data; $('f-video').textContent = `動画: 再生できません(エラー ${e.data})`; note('動画エラー ' + e.data); }
+        onStateChange: (e) => { if (e.data === self.YT.PlayerState.PLAYING && !state.video.played) { state.video.played = true; $('f-video').textContent = '動画: 再生できました。'; note('動画の再生開始'); } },
+        onError: (e) => { state.video.error = e.data; $('f-video').textContent = `動画: 再生できません(エラー ${e.data})`; note('動画エラー ' + e.data); }
       }
     });
   });
 
   // ---------- マイク ----------
-  let ctx = null, mic = null, an = null, judge = null, stringIdx = -1, builtinId = null;
-  const micInfo = { label: null, inputs: [], sr: null, error: null };
-  let levels = [];
-  const modeButtons = Array.from(document.querySelectorAll('[data-mode]'));
-  const modes = {};            // 設定ごとの記録
-
-  function closeMic() {
-    if (!mic) return;
-    mic.proc.onaudioprocess = null; mic.src.disconnect(); mic.proc.disconnect();
-    mic.stream.getTracks().forEach((t) => t.stop());
-    mic = null;
-  }
-  async function openMic(deviceId, session) {
-    closeMic();
-    let sessionSet = '指定なし';
-    if (navigator.audioSession) {
-      try { navigator.audioSession.type = session || 'auto'; sessionSet = navigator.audioSession.type; } catch (e) { sessionSet = (session || 'auto') + '(設定できず)'; }
-    } else if (session) sessionSet = session + '(この端末では指定不可)';
-    const audio = { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
-    if (deviceId) audio.deviceId = { exact: deviceId };
-    const stream = await navigator.mediaDevices.getUserMedia({ audio });
-    if (!ctx) ctx = new (self.AudioContext || self.webkitAudioContext)();
+  let mic = null;
+  async function openMic() {
+    if (mic) return mic;
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw new Error('この環境ではマイクを使えません');
+    const base = { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
+    let stream = await navigator.mediaDevices.getUserMedia({ audio: base });
+    let track = stream.getAudioTracks()[0];
+    const inputs = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'audioinput' && d.label);
+    state.mic.inputs = inputs.map((d) => d.label);
+    const builtin = inputs.find((d) => /ipad|iphone|内蔵|built.?in|本体|macbook/i.test(d.label));
+    if (builtin && builtin.label !== track.label) {
+      stream.getTracks().forEach((t) => t.stop());
+      stream = await navigator.mediaDevices.getUserMedia({ audio: Object.assign({ deviceId: { exact: builtin.deviceId } }, base) });
+      track = stream.getAudioTracks()[0];
+    }
+    const ctx = new (self.AudioContext || self.webkitAudioContext)();
     if (ctx.state === 'suspended') await ctx.resume();
     const src = ctx.createMediaStreamSource(stream);
     const proc = ctx.createScriptProcessor(2048, 1, 1);
     const mute = ctx.createGain(); mute.gain.value = 0;
     src.connect(proc); proc.connect(mute); mute.connect(ctx.destination);
-    const track = stream.getAudioTracks()[0];
-    mic = { stream, src, proc, track };
-    micInfo.label = track.label || '(名前なし)';
-    micInfo.sr = ctx.sampleRate;
-    an = new D.StreamAnalyzer(ctx.sampleRate);
-    an.onOnset = onOnset;
-    levels = [];
-    proc.onaudioprocess = (ev) => {
-      const x = ev.inputBuffer.getChannelData(0);
-      an.push(x);
-      levels.push(an.level);
-      if (levels.length > 600) levels.shift();
-      pitchFrom(x);
-    };
-    const devs = await navigator.mediaDevices.enumerateDevices();
-    micInfo.inputs = devs.filter((d) => d.kind === 'audioinput').map((d) => ({ id: d.deviceId, label: d.label || '(名前なし)' }));
-    const b = micInfo.inputs.find((d) => /ipad|iphone|内蔵|built.?in|本体/i.test(d.label));
-    builtinId = b ? b.id : null;
-    $('f-mic').textContent = `マイク: 「${micInfo.label}」を使用中 / 本体マイク: ${b ? '「' + b.label + '」を見つけた' : '一覧から見つけられない(候補: ' + micInfo.inputs.map((d) => d.label).join(' / ') + ')'}`;
-    return sessionSet;
+    state.mic.label = track.label; state.mic.sr = ctx.sampleRate;
+    const settings = track.getSettings ? track.getSettings() : {};
+    state.mic.settings = `自動音量調整=${settings.autoGainControl} 雑音抑制=${settings.noiseSuppression} 反響除去=${settings.echoCancellation}`;
+    mic = { ctx, stream, src, proc, an: new D.StreamAnalyzer(ctx.sampleRate), peaks: [], rec: [], recLen: 0, listening: false, quietHist: [] };
+    mic.an.onOnset = onPluck;
+    proc.onaudioprocess = onAudio;
+    $('f-mic').textContent = `マイク: ${track.label}(${ctx.sampleRate}Hz)`;
+    $('btn-stop').disabled = false;
+    note(`マイク開始: ${track.label} / ${state.mic.settings}`);
+    return mic;
+  }
+  function closeMic() {
+    if (!mic) return;
+    mic.proc.onaudioprocess = null; mic.src.disconnect(); mic.proc.disconnect();
+    mic.stream.getTracks().forEach((t) => t.stop());
+    mic.ctx.close().catch(() => {});
+    lastRec = mic.rec.length ? { chunks: mic.rec, len: mic.recLen, sr: mic.ctx.sampleRate } : lastRec;
+    mic = null;
+    if (navigator.audioSession) { try { navigator.audioSession.type = 'playback'; } catch (e) { /* 指定できない端末 */ } }
+    $('f-mic').textContent = 'マイク: 止めました'; $('btn-stop').disabled = true;
+    note('マイク停止');
   }
   $('btn-mic').addEventListener('click', async () => {
-    try {
-      await openMic(null, '');
-      note(`マイク開始: ${micInfo.label}`);
-      for (const b of modeButtons) b.disabled = false;
-      for (const id of ['btn-muted', 'btn-strings', 'btn-stop']) $(id).disabled = false;
-    } catch (e) { micInfo.error = e && e.name ? e.name : String(e); $('f-mic').textContent = `マイク: 使えませんでした(${micInfo.error})。ブラウザの設定でマイクを許可してください。`; note('マイク失敗: ' + micInfo.error); }
+    try { await openMic(); } catch (e) { state.mic.error = e.name || e.message; $('f-mic').textContent = 'マイク: 使えませんでした。ブラウザの設定で、このページにマイクを許可してください。'; note('マイク失敗 ' + state.mic.error); }
   });
+  $('btn-stop').addEventListener('click', () => { endListening(); closeMic(); if (player && player.unMute) { player.unMute(); player.playVideo(); } });
 
-  // ---------- 2. 音声モードを順に試す ----------
-  const MODE_KEY = { '': 'A', 'play-and-record': 'B', playback: 'C' };
-  for (const btn of modeButtons) {
-    btn.addEventListener('click', async () => {
-      const mode = btn.dataset.mode, key = MODE_KEY[mode];
-      $('f-mode').textContent = `設定${key}に切り替えています…`;
-      const rec = modes[key] = { mode: mode || 'auto', session: null, mic: null, level: null, track: null, error: null };
-      try {
-        rec.session = await openMic(builtinId, mode);
-        rec.mic = micInfo.label;
-        await new Promise((r) => setTimeout(r, 2500));
-        const v = levels.slice().sort((a, b) => a - b);
-        rec.level = `${db(v[v.length >> 1] || 0)}dB`;
-        rec.track = `${mic.track.readyState}${mic.track.muted ? '・ミュート' : ''}`;
-        $('f-mode').textContent = `設定${key}: マイクは「${rec.mic}」、入力の大きさ ${rec.level}。動画の音がどこから出ているか、下で答えてください。`;
-      } catch (e) {
-        rec.error = e && e.name ? e.name : String(e);
-        $('f-mode').textContent = `設定${key}: マイクを使えませんでした(${rec.error})。音がどこから出ているかは答えてください。`;
-      }
-      note(`設定${key}: 音声モード=${rec.session} マイク=${rec.mic} 入力=${rec.level} 状態=${rec.track}${rec.error ? ' 失敗=' + rec.error : ''}`);
-    });
+  // ---------- 2. 聞き取り ----------
+  let stringIdx = -1, lastRec = null, frameCount = 0;
+  function onAudio(ev) {
+    if (!mic) return;
+    const block = ev.inputBuffer.getChannelData(0);
+    let peak = 0;
+    for (let i = 0; i < block.length; i++) { const a = Math.abs(block[i]); if (a > peak) peak = a; }
+    mic.an.push(block);
+    const t = mic.an.total / mic.an.sr;
+    mic.peaks.push({ t, peak }); if (mic.peaks.length > 60) mic.peaks.shift();
+    // 静かな時の大きさ: 直近およそ3秒の中で小さい方の値
+    mic.quietHist.push(mic.an.level); if (mic.quietHist.length > 64) mic.quietHist.shift();
+    const sorted = mic.quietHist.slice().sort((a, b) => a - b);
+    state.quiet = db(sorted[Math.floor(sorted.length * 0.1)]);
+    if (mic.listening && mic.recLen < MAX_REC * mic.an.sr) { mic.rec.push(Float32Array.from(block)); mic.recLen += block.length; }
+    if (++frameCount % 4 === 0) {
+      $('meter').firstElementChild.style.width = Math.max(0, Math.min(100, (db(peak) + 80) * 1.25)) + '%';
+      $('f-level').textContent = `入力: 今 ${db(peak)}dB / 静かな時 ${state.quiet}dB` + (state.loud != null ? ` / 弾いた時の最大 ${state.loud}dB` : '');
+    }
   }
-
-  (function meter() {
-    const z = levels.length ? levels[levels.length - 1] : 0;
-    $('meter').firstElementChild.style.width = Math.max(0, Math.min(100, (db(z) + 70) * 1.6)) + '%';
-    requestAnimationFrame(meter);
-  })();
-
-  // ---------- 3. 無音の動画 + 開放弦 ----------
-  const OPEN = [40, 45, 50, 55, 59, 64];
-  const strings = { result: [], mic: null, muted: false, diag: [], onsets: [0, 0, 0, 0, 0, 0] };
-  $('btn-muted').addEventListener('click', async () => {
-    try {
-      await openMic(builtinId, '');
-      if (player) { player.mute(); player.playVideo(); strings.muted = true; }
-      $('f-strings').textContent = `マイクは「${micInfo.label}」。動画は無音にしました。「開放弦テストを始める」を押してください。`;
-      note(`無音再生: マイク=${micInfo.label}`);
-    } catch (e) { $('f-strings').textContent = `マイクを切り替えられませんでした(${e && e.name})`; }
-  });
-  function onOnset(o, test) {
-    if (!judge || stringIdx < 0) return;
-    const idx = stringIdx;
-    const fr = an.frames[an.frames.length - 1];
-    const top = fr.peaks.slice().sort((a, b) => b.m - a.m).slice(0, 8).sort((a, b) => a.f - b.f).map((p) => `${Math.round(p.f)}:${db(p.m)}`).join(' ');
-    const r = test(OPEN[idx], { mates: new Set([OPEN[idx]]) });
-    strings.onsets[idx]++;
-    strings.diag[idx] = (strings.diag[idx] || []).concat(`${r.hit ? '○' : '×'}比${r.ratio.toFixed(1)}[${top}]`).slice(-2);
-    judge.onset(o.t, test);
+  function onPluck(o, test) {
+    if (!mic || !mic.listening) return;
+    const an = mic.an;
+    let peak = 0;
+    for (const p of mic.peaks) if (p.t >= o.t - 0.03 && p.t <= o.t + 0.3 && p.peak > peak) peak = p.peak;
+    const level = db(peak);
+    if (state.loud == null || level > state.loud) state.loud = level;
+    const frames = an.frames.filter((f) => f.t >= o.t + 0.17 && f.t <= o.t + 0.3);
+    const g = D.guessPitch(frames);
+    const rec = { at: clock(), level, quiet: state.quiet, hz: g ? Math.round(g.hz * 10) / 10 : null, name: g ? noteName(g.midi) : null, cents: g ? g.cents : null, target: null, hit: null, ratio: null };
+    const last = frames[frames.length - 1];
+    rec.peaks = last ? last.peaks.slice().sort((a, b) => b.m - a.m).slice(0, 6).sort((a, b) => a.f - b.f).map((p) => `${Math.round(p.f)}:${db(p.m)}`).join(' ') : '';
+    if (stringIdx >= 0 && stringIdx < 6) {
+      const r = test(OPEN[stringIdx], { mates: new Set(), repeat: false });
+      rec.target = `${6 - stringIdx}弦`; rec.hit = r.hit; rec.ratio = Math.min(99, Math.round(r.ratio * 10) / 10);
+      state.strings[stringIdx].tries++;
+      if (r.hit) { state.strings[stringIdx].result = '○'; nextString(); }
+    }
+    state.plucks.push(rec); if (state.plucks.length > 60) state.plucks.shift();
+    $('heard').textContent = g ? `${rec.name} ${rec.hz}Hz` : '高さ不明';
+    const li = document.createElement('li');
+    li.textContent = `${rec.at} 大きさ ${level}dB / ` + (g ? `${rec.name} ${rec.hz}Hz(${rec.cents >= 0 ? '+' : ''}${rec.cents}セント)` : '高さ不明') + (rec.target ? ` / ${rec.target}として ${rec.hit ? '○' : '×'}` : '');
+    const log = $('log'); log.prepend(li); while (log.children.length > 8) log.lastElementChild.remove();
+    report();
   }
   function paintStrings() {
-    const el = $('strings').children;
-    for (let i = 0; i < 6; i++) el[i].className = strings.result[i] === true ? 'ok' : strings.result[i] === false ? 'ng' : i === stringIdx ? 'now' : '';
+    const spans = $('strings').children;
+    for (let i = 0; i < 6; i++) {
+      const r = state.strings[i].result;
+      spans[i].className = i === stringIdx ? 'now' : r === '○' ? 'ok' : r === '×' ? 'ng' : '';
+      spans[i].textContent = `${6 - i}弦 ${noteName(OPEN[i]).replace(/\d/, '')}` + (r === '○' ? ' ○' : r === '×' ? ' ×' : '');
+    }
   }
-  $('btn-strings').addEventListener('click', () => {
-    strings.result = []; strings.diag = []; strings.onsets = [0, 0, 0, 0, 0, 0]; strings.mic = micInfo.label;
-    const notes = OPEN.map((m, i) => ({ id: i, t: i * 2, d: 1, midi: m }));
-    judge = new D.FollowJudge(notes, { lookahead: 0 });
-    stringIdx = 0;
-    judge.onChange = () => {
-      for (let i = 0; i < 6; i++) { const r = judge.results.get(i); if (r) strings.result[i] = r.state === 'hit'; }
-      stringIdx = judge.done ? -1 : judge.idx;
-      paintStrings();
-      if (judge.done) { $('btn-skip').disabled = true; $('f-strings').textContent = '開放弦テストが終わりました。次へ進んでください。'; note('開放弦: ' + strings.result.map((ok, i) => `${6 - i}弦${ok ? '○' : '×'}`).join(' ')); }
-      report();
-    };
-    $('btn-skip').disabled = false;
+  function nextString() {
+    stringIdx++;
+    if (stringIdx >= 6) { $('btn-skip').disabled = true; note('開放弦: ' + state.strings.map((s, i) => `${6 - i}弦${s.result}`).join(' ')); }
     paintStrings();
-    note(`開放弦テスト開始: マイク=${micInfo.label} 動画無音=${strings.muted ? 'はい' : 'いいえ'}`);
-  });
-  $('btn-skip').addEventListener('click', () => { if (judge && !judge.done) judge.skip(); });
-
-  let lastPitchAt = 0;
-  function pitchFrom(x) {
-    const now = performance.now();
-    if (now - lastPitchAt < 120) return;
-    lastPitchAt = now;
-    const sr = ctx.sampleRate, n = x.length;
-    let r0 = 0;
-    for (let i = 0; i < n; i++) r0 += x[i] * x[i];
-    if (Math.sqrt(r0 / n) < 0.004) { $('pitch').textContent = '–'; return; }
-    const lo = Math.floor(sr / 1000), hi = Math.min(n - 2, Math.floor(sr / 70));
-    const acf = new Float32Array(hi + 2);
-    for (let lag = lo; lag <= hi + 1; lag++) { let s = 0; for (let i = 0; i + lag < n; i++) s += x[i] * x[i + lag]; acf[lag] = s / r0; }
-    let best = 0, bestLag = 0;
-    for (let lag = lo + 1; lag <= hi; lag++) if (acf[lag] > acf[lag - 1] && acf[lag] >= acf[lag + 1] && acf[lag] > 0.55 && acf[lag] > best + 0.05) { best = acf[lag]; bestLag = lag; }
-    if (!bestLag) { $('pitch').textContent = '–'; return; }
-    const a = acf[bestLag - 1], b = acf[bestLag], c = acf[bestLag + 1];
-    const lag = bestLag + (a - c) / (2 * (a - 2 * b + c) || 1);
-    const midi = 69 + 12 * Math.log2(sr / lag / 440);
-    const near = Math.round(midi), cents = Math.round((midi - near) * 100);
-    $('pitch').textContent = `${noteName(near)} ${cents >= 0 ? '+' : ''}${cents}`;
   }
+  $('btn-strings').addEventListener('click', async () => {
+    try { await openMic(); } catch (e) { state.mic.error = e.name || e.message; $('f-level').textContent = '入力: マイクを使えませんでした。ブラウザの設定で、このページにマイクを許可してください。'; note('マイク失敗 ' + state.mic.error); return; }
+    if (player && player.pauseVideo) player.pauseVideo();
+    state.strings = OPEN.map(() => ({ result: '未', tries: 0 })); state.plucks = []; state.loud = null;
+    mic.rec = []; mic.recLen = 0; mic.listening = true; stringIdx = 0;
+    $('log').textContent = ''; $('heard').textContent = '–';
+    $('btn-skip').disabled = false; $('btn-end').disabled = false; $('btn-save').disabled = true;
+    paintStrings(); note('聞き取り開始: マイク=' + state.mic.label);
+  });
+  $('btn-skip').addEventListener('click', () => { if (stringIdx >= 0 && stringIdx < 6) { state.strings[stringIdx].result = '×'; nextString(); report(); } });
+  function endListening() {
+    if (!mic || !mic.listening) return;
+    mic.listening = false; stringIdx = -1;
+    lastRec = mic.rec.length ? { chunks: mic.rec, len: mic.recLen, sr: mic.ctx.sampleRate } : null;
+    $('btn-skip').disabled = true; $('btn-end').disabled = true; $('btn-save').disabled = !lastRec;
+    paintStrings(); note('聞き取り終了');
+  }
+  $('btn-end').addEventListener('click', endListening);
 
-  // ---------- 4. マイクを止めて音を戻す ----------
-  const stop = { done: false, session: null };
-  $('btn-stop').addEventListener('click', async () => {
-    closeMic();
-    if (ctx) { try { await ctx.close(); } catch (e) { /* 閉じられなくても続ける */ } ctx = null; }
-    if (navigator.audioSession) { try { navigator.audioSession.type = 'playback'; stop.session = navigator.audioSession.type; } catch (e) { stop.session = '設定できず'; } }
-    if (player) { player.unMute(); player.playVideo(); }
-    stop.done = true; stringIdx = -1;
-    $('f-mic').textContent = 'マイク: 止めました';
-    note(`マイク停止: 音声モード=${stop.session || '指定なし'}`);
+  // ---------- 録音の保存(任意) ----------
+  function wavBlob(r) {
+    const buf = new ArrayBuffer(44 + r.len * 2), v = new DataView(buf);
+    const str = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+    str(0, 'RIFF'); v.setUint32(4, 36 + r.len * 2, true); str(8, 'WAVEfmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+    v.setUint32(24, r.sr, true); v.setUint32(28, r.sr * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); str(36, 'data'); v.setUint32(40, r.len * 2, true);
+    let o = 44;
+    for (const c of r.chunks) for (let i = 0; i < c.length; i++) { v.setInt16(o, Math.max(-1, Math.min(1, c[i])) * 32767, true); o += 2; }
+    return new Blob([buf], { type: 'audio/wav' });
+  }
+  $('btn-save').addEventListener('click', async () => {
+    if (!lastRec) return;
+    const file = new File([wavBlob(lastRec)], 'guitar-test.wav', { type: 'audio/wav' });
+    try {
+      if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file] }); $('f-save').textContent = '共有の画面を出しました。「ファイルに保存」を選ぶと保存できます。'; note('録音を共有'); return; }
+    } catch (e) { if (e.name === 'AbortError') return; }
+    const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = file.name; document.body.appendChild(a); a.click(); a.remove();
+    $('f-save').textContent = '保存を始めました。保存先はブラウザのダウンロードです。'; note('録音を保存');
   });
 
-  // ---------- 5. 結果 ----------
-  const answer = (name) => { const el = document.querySelector(`input[name="${name}"]:checked`); return el ? el.value : '未回答'; };
+  // ---------- 3. 結果 ----------
   function report() {
-    const m = (k) => { const r = modes[k]; return r ? `音声モード=${r.session} / マイク=${r.mic} / 入力=${r.level} / 状態=${r.track}${r.error ? ' / 失敗=' + r.error : ''} / 音: ${answer('mode' + k)}` : `未実施 / 音: ${answer('mode' + k)}`; };
-    const lines = [
-      '【実機検証の結果(2回目)】',
-      `ブラウザ: ${env.ua}`,
-      `画面: ${innerWidth}×${innerHeight} / 画面消灯防止: ${env.wakeLock ? '使える' : '使えない'} / 音声モード指定: ${env.audioSession ? '使える' : '使えない'}`,
-      `動画ID: ${video.id || '未入力'} / 再生: ${video.played ? 'できた' : 'していない'} / エラー: ${video.error == null ? 'なし' : video.error}`,
-      `入力の候補: ${micInfo.inputs.map((d) => d.label).join(' / ') || '不明'}${micInfo.error ? ' / マイク失敗: ' + micInfo.error : ''}`,
-      `設定A(指定なし): ${m('A')}`,
-      `設定B(再生と録音): ${m('B')}`,
-      `設定C(再生優先): ${m('C')}`,
-      `開放弦テスト: ${strings.result.length || strings.mic ? OPEN.map((x, i) => `${6 - i}弦${strings.result[i] === true ? '○' : strings.result[i] === false ? '×' : '未'}`).join(' ') : '未実施'} / マイク=${strings.mic || '-'} / 動画無音=${strings.muted ? 'はい' : 'いいえ'} / ${micInfo.sr || '?'}Hz`,
-      `マイク停止後の音: ${stop.done ? answer('after') : '未実施'}`,
-      '--- 診断(弦ごとに、聞こえた回数と最後の2回の中身) ---',
-      ...OPEN.map((x, i) => `${6 - i}弦 ${strings.onsets[i]}回 ${(strings.diag[i] || []).join(' ')}`),
-      '--- 経過 ---',
-      ...events.slice(-30)
-    ];
-    $('report').value = lines.join('\n');
+    const s = state, L = [];
+    L.push('【実機検証の結果(3回目)】');
+    L.push(`端末: ${device} / 画面: ${screen.width}×${screen.height} / ブラウザ: ${(ua.match(/(CriOS|Version|Chrome|Firefox)\/[\d.]+/) || [ua.slice(0, 60)])[0]}`);
+    L.push(`マイク: ${s.mic.label || '未使用'}${s.mic.sr ? ' / ' + s.mic.sr + 'Hz' : ''}${s.mic.settings ? ' / ' + s.mic.settings : ''}${s.mic.error ? ' / 失敗=' + s.mic.error : ''}`);
+    L.push(`入力の候補: ${s.mic.inputs.join(' / ') || '-'}`);
+    L.push(`動画: ${s.video.id || 'なし'}${s.video.played ? ' 再生できた' : ''}${s.video.error ? ' エラー' + s.video.error : ''}`);
+    L.push(`マイク使用中の動画の音: ${s.answers.micOn || '未回答'} / イヤホンをしまうと: ${s.answers.noBuds || '未回答'} / マイクを止めた後: ${s.answers.after || '未回答'}`);
+    L.push(`入力の大きさ: 静かな時 ${s.quiet == null ? '-' : s.quiet + 'dB'} / 弾いた時の最大 ${s.loud == null ? '-' : s.loud + 'dB'}`);
+    L.push(`開放弦: ${s.strings.map((x, i) => `${6 - i}弦${x.result}(${x.tries}回)`).join(' ')}`);
+    L.push('--- 弾いた音(時刻 / 大きさ / 聞こえた高さ / 目標と判定 / 強い成分 Hz:dB) ---');
+    for (const p of s.plucks) L.push(`${p.at} ${p.level}dB ${p.hz ? `${p.name} ${p.hz}Hz ${p.cents >= 0 ? '+' : ''}${p.cents}c` : '高さ不明'}${p.target ? ` ${p.target}${p.hit ? '○' : '×'} 比${p.ratio}` : ''} [${p.peaks}]`);
+    L.push('--- 経過 ---');
+    L.push(...s.events);
+    $('report').value = L.join('\n');
   }
-  document.addEventListener('change', (e) => { if (e.target.matches('input[type=radio]')) note(`回答: ${e.target.name}=${e.target.value}`); });
   $('btn-copy').addEventListener('click', async () => {
     report();
-    try { await navigator.clipboard.writeText($('report').value); $('f-copy').textContent = 'コピーしました。Claudeに貼り付けてください。'; }
-    catch (e) { $('report').focus(); $('report').select(); $('f-copy').textContent = '自動でコピーできませんでした。枠の中の文字をすべて選んでコピーしてください。'; }
+    try { await navigator.clipboard.writeText($('report').value); $('f-copy').textContent = 'コピーしました。チャットに貼り付けてください。'; }
+    catch (e) { $('report').focus(); $('report').select(); $('f-copy').textContent = '自動でコピーできませんでした。枠の中をすべて選んでコピーしてください。'; }
   });
-  report();
+  paintStrings(); report();
 })();

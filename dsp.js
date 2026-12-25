@@ -57,9 +57,12 @@
     riseNew: 1.15,       // オンセット前後で基音の強さが何倍になれば「弾いた」とみなすか
     riseRepeat: 0.6,     // 直前と同じ音を弾き直す場面では、鳴っていれば可とする(弱く弾き直すこともある)
     decideAfter: 0.24,   // オンセットから何秒後のスペクトルで判定するか
-    fluxAbs: 0.1,        // オンセット検出の下限
+    fluxAbs: 0.04,       // オンセット検出の下限(雑音に埋もれた成分を除いた後の値に対して)
     fluxRel: 2.5,        // 直近の中央値に対する倍率
-    minGap: 0.07         // オンセットの最小間隔(秒)
+    minGap: 0.07,        // オンセットの最小間隔(秒)
+    epsRef: 0.0075,       // 弾き始めの検出で、直近の最大の音の何倍より小さい成分を丸めるか
+    epsNoise: 4,         // 同じく、周囲の雑音の何倍より小さい成分を丸めるか
+    refHalfLife: 8       // 直近の最大の音を忘れていく速さ(半分になるまでの秒)
   };
 
   // 連続した音声サンプルを受け取り、スペクトルのピークとオンセットを出す
@@ -79,7 +82,8 @@
       this.winM = hann(this.M);
       this.reN = new Float64Array(this.N); this.imN = new Float64Array(this.N);
       this.reM = new Float64Array(this.M); this.imM = new Float64Array(this.M);
-      this.prevLog = null;
+      this.prevSm = null;
+      this.noiseHist = []; this.noise = 0; this.ref = 0; this.eps = 0; this.hops = 0;
       this.flux = [];        // 直近の {t, v}
       this.frames = [];      // 直近の {t, peaks, max}
       this.onsets = [];      // 判定待ちのオンセット
@@ -119,16 +123,27 @@
       this.fftM(this.reM, this.imM);
       const k0 = Math.max(1, Math.floor((70 * M) / sr));
       const k1 = Math.min(M / 2 - 1, Math.ceil((5000 * M) / sr));
-      const logs = new Float32Array(k1 - k0 + 1);
-      let fl = 0;
+      // 弾き始めの検出は、入力の大きさに左右されないようにする。
+      // 小さい成分を丸める下限 eps を固定値にせず、直近の最大の音(ref)と周囲の雑音(noise)から決める。
+      const nb = k1 - k0 + 1;
+      const sm = new Float32Array(nb);
+      let fmax = 0;
       for (let k = k0; k <= k1; k++) {
         const mag = (4 / M) * Math.hypot(this.reM[k], this.imM[k]);
-        const l = Math.log(mag + 1e-3);
-        logs[k - k0] = l;
-        if (this.prevLog) { const d = l - this.prevLog[k - k0]; if (d > 0) fl += d; }
+        sm[k - k0] = mag; if (mag > fmax) fmax = mag;
       }
-      fl /= logs.length;
-      this.prevLog = logs;
+      const sortedMags = Float32Array.from(sm).sort();
+      this.noiseHist.push(sortedMags[nb >> 1]);
+      if (this.noiseHist.length > 128) this.noiseHist.shift();
+      if (this.hops++ % 8 === 0) { const h = this.noiseHist.slice().sort((a, b) => a - b); this.noise = h[Math.floor(h.length * 0.1)]; }
+      this.ref = Math.max(fmax, this.ref * Math.pow(0.5, this.hop / sr / P.refHalfLife));
+      const eps = Math.max(P.epsRef * this.ref, P.epsNoise * this.noise, 1e-7);
+      this.eps = eps;
+      let fl = 0;
+      // 雑音に埋もれている成分(eps 未満)は数えない。雑音のゆらぎを弾き始めと取り違えないため
+      if (this.prevSm) for (let i = 0; i < nb; i++) { if (sm[i] <= eps) continue; const d = Math.log((sm[i] + eps) / (this.prevSm[i] + eps)); if (d > 0) fl += d; }
+      fl /= nb;
+      this.prevSm = sm;
       this.flux.push({ t: t - M / sr / 2, v: fl });
       if (this.flux.length > 40) this.flux.shift();
       this._detectOnset();
@@ -460,7 +475,36 @@
     return { hit, miss, pending, weak, judged, extra: extra.length, accuracy: judged ? hit / judged : null, meanDt: mean, spreadDt: spread };
   }
 
-  const api = { createFFT, StreamAnalyzer, TempoJudge, FollowJudge, groupEvents, summarize, midiToHz, P };
+  // 譜面なしで「いま鳴った音の高さ」を推定する(検証ページ用)。frames は弾いた直後のフレームの配列。
+  // 倍音がいちばん多くそろう基音を選ぶ。1 オクターブ下も同じだけそろうので、同点なら高い方を採る。
+  function guessPitch(frames) {
+    let best = null;
+    for (const fr of frames) {
+      if (!fr.peaks.length) continue;
+      const max = fr.max || 1e-12;
+      const strong = fr.peaks.filter((p) => p.m >= 0.03 * max && p.f <= 3000);
+      const top = strong.slice().sort((x, y) => y.m - x.m).slice(0, 8);
+      const cands = [];
+      for (const p of top) for (let k = 1; k <= 8; k++) { const f = p.f / k; if (f >= 65 && f <= 1400) cands.push(f); }
+      let frameBest = null, frameMax = 0; const scored = [];
+      for (const f0 of cands) {
+        let S = 0, n = 0;
+        for (let h = 1; h * f0 <= 3000 && h <= 24; h++) {
+          const f = h * f0, tol = f * 0.02; let a = 0;
+          for (const p of strong) { if (p.f < f - tol) continue; if (p.f > f + tol) break; if (p.m > a) a = p.m; }
+          if (a > 0) { S += Math.sqrt(a / max); n++; }
+        }
+        scored.push({ f0, S, n }); if (S > frameMax) frameMax = S;
+      }
+      for (const c of scored) if (c.S >= 0.85 * frameMax && c.n >= 2 && (!frameBest || c.f0 > frameBest.f0)) frameBest = c;
+      if (frameBest && (!best || frameBest.S > best.S)) best = frameBest;
+    }
+    if (!best) return null;
+    const midi = 69 + 12 * Math.log2(best.f0 / 440), near = Math.round(midi);
+    return { hz: best.f0, midi: near, cents: Math.round((midi - near) * 100), harmonics: best.n };
+  }
+
+  const api = { createFFT, StreamAnalyzer, TempoJudge, FollowJudge, groupEvents, summarize, midiToHz, guessPitch, P };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.GT_DSP = api;
 })(typeof self !== 'undefined' ? self : this);
