@@ -55,14 +55,23 @@
     relFloor: 0.04,      // フレーム内の最大ピークに対する下限
     maskRatio: 4,        // 近くにこの倍率以上強いピークがあれば、その裾とみなして無視する
     riseNew: 1.15,       // オンセット前後で基音の強さが何倍になれば「弾いた」とみなすか
-    riseRepeat: 0.6,     // 直前と同じ音を弾き直す場面では、鳴っていれば可とする(弱く弾き直すこともある)
+    riseRepeat: 1.3,     // 直前と同じ音の弾き直し: はっきり出ている倍音のどれかがこの倍率以上に伸びていること(鳴り続けているだけでは不可)
     decideAfter: 0.24,   // オンセットから何秒後のスペクトルで判定するか
-    fluxAbs: 0.04,       // オンセット検出の下限(雑音に埋もれた成分を除いた後の値に対して)
+    fluxAbs: 0.08,       // オンセット検出の下限(雑音に埋もれた成分を除いた後の値に対して)
     fluxRel: 2.5,        // 直近の中央値に対する倍率
     minGap: 0.07,        // オンセットの最小間隔(秒)
     epsRef: 0.0075,       // 弾き始めの検出で、直近の最大の音の何倍より小さい成分を丸めるか
     epsNoise: 4,         // 同じく、周囲の雑音の何倍より小さい成分を丸めるか
-    refHalfLife: 8       // 直近の最大の音を忘れていく速さ(半分になるまでの秒)
+    refHalfLife: 8,      // 直近の最大の音を忘れていく速さ(半分になるまでの秒)
+    onsetRel: 0.1,       // 弾き始めとして扱う下限: 最近はっきり弾いた音の伸びの何倍以上か(これ未満は余韻・物音とみなす)
+    onsetNoise: 10,      // 同じく、周囲の雑音の何倍以上か
+    pluckHalfLife: 30,   // 「最近はっきり弾いた音」を忘れていく速さ(秒)
+    prom: 5,             // 倍音として数える下限: そのフレームの雑音の高さ(中央値)の何倍以上か
+    harmFloor: 0.1,      // 倍音として数える下限: その音でいちばん強い倍音の何倍以上か
+    lowerRise: 2,        // 「下の音を弾いた」とみなすのに必要な、下の音の倍音の伸び(倍率)
+    lowerShare: 0.25,    // 同じく、その倍音の伸びがこの弾き始め全体でいちばん伸びた成分の何倍以上か
+    softRepeat: 0.2,     // 弱い弾き直し(倍音は伸びない)を認める条件: 立ち上がりの鋭さが、最近の弾いた音の平均の何倍以上か
+    noteShare: 0.08      // その音の倍音の伸びが、この弾き始め全体でいちばん伸びた成分の何倍以上なら「この音を弾いた」とみなすか
   };
 
   // 連続した音声サンプルを受け取り、スペクトルのピークとオンセットを出す
@@ -87,6 +96,10 @@
       this.flux = [];        // 直近の {t, v}
       this.frames = [];      // 直近の {t, peaks, max}
       this.onsets = [];      // 判定待ちのオンセット
+      this.noiseLHist = []; this.noiseL = 0;   // 長い窓での雑音の大きさ
+      this.pluckRef = 0; this.pluckT = 0;      // 最近はっきり弾いた音の伸び(大きさ)と、その時刻
+      this.fluxAvg = 0;                        // 最近の弾いた音の、立ち上がりの鋭さの平均
+      this.dropped = 0;                        // 余韻・物音として捨てた弾き始めの数
       this.lastOnsetT = -1;
       this.level = 0;
       this.onOnset = null;   // (onset, test) => void
@@ -170,7 +183,11 @@
           peaks.push({ f: ((k + d) * sr) / N, m: Math.exp(lb - 0.25 * (la - lc) * d) });
         }
       }
-      this.frames.push({ t, peaks, max });
+      const sortedL = mags.slice(b0, b1 + 1).sort();
+      this.noiseLHist.push(sortedL[sortedL.length >> 1]);
+      if (this.noiseLHist.length > 128) this.noiseLHist.shift();
+      if (this.hops % 8 === 1) { const h = this.noiseLHist.slice().sort((a, b) => a - b); this.noiseL = h[Math.floor(h.length * 0.1)]; }
+      this.frames.push({ t, peaks, max, mags, med: sortedL[sortedL.length >> 1] });
       if (this.frames.length > 60) this.frames.shift();
       this._decide();
     }
@@ -185,6 +202,7 @@
       const med = past.length ? past[past.length >> 1] : 0;
       if (c.v < Math.max(P.fluxAbs, P.fluxRel * med)) return;
       if (c.t - this.lastOnsetT < P.minGap) return;
+      if (c.t < 0.4) return;         // マイクを開いた直後の立ち上がりは弾き始めとして扱わない
       this.lastOnsetT = c.t;
       this.onsets.push({ t: c.t, strength: c.v });
     }
@@ -193,13 +211,48 @@
       const now = this.frames[this.frames.length - 1].t;
       while (this.onsets.length && now >= this.onsets[0].t + P.decideAfter) {
         const o = this.onsets.shift();
+        // 直後(0.2 秒以内)にずっと強い弾き始めが控えているなら、これはその前ぶれの物音。後の方で判定する。
+        if (this.onsets.some((q) => q.t - o.t < 0.2 && q.strength >= 2 * o.strength)) { this.dropped++; continue; }
+        // この弾き始めで、どの成分がどれだけ伸びたか。伸びが小さいものは余韻のゆらぎか小さな物音なので捨てる。
+        const { before, after } = this._around(o);
+        let rise = 0;
+        for (const fr of after) for (const pk of fr.peaks) { const d = pk.m - this.ampAt(before, pk.f); if (d > rise) rise = d; }
+        o.rise = rise;
+        const ref = this.pluckRef * Math.pow(0.5, (o.t - this.pluckT) / P.pluckHalfLife);
+        o.rel = ref > 0 ? rise / ref : 1;      // 最近はっきり弾いた音に対する、今回の伸びの割合
+        o.sharp = this.fluxAvg > 0 ? o.strength / this.fluxAvg : 1;
+        if (rise < Math.max(P.onsetRel * ref, P.onsetNoise * this.noiseL)) {
+          // 何も伸びていない。ただし立ち上がりが鋭いなら、鳴っている音を弱く弾き直した可能性があるので、その印を付けて渡す。
+          if (!(this.fluxAvg > 0 && o.sharp >= P.softRepeat && rise >= P.onsetNoise * this.noiseL)) { this.dropped++; if (this.onDrop) this.onDrop(o, rise, ref); continue; }
+          o.soft = true;
+        } else {
+          if (rise >= ref) { this.pluckRef = rise; this.pluckT = o.t; }
+          this.fluxAvg = this.fluxAvg > 0 ? 0.8 * this.fluxAvg + 0.2 * o.strength : o.strength;
+        }
         if (this.onOnset) this.onOnset(o, (midi, opts) => this.testNote(o, midi, opts));
       }
     }
 
+    // フレーム内の、周波数 f 付近の大きさ。ピークになっていなくても読む。
+    // 弾く前の大きさをピークの有無で測ると、現れたり消えたりする小さな山が「急に伸びた」ように見えてしまうため。
+    ampAt(frame, f) {
+      if (!frame || !frame.mags) return 0;
+      const binHz = this.sr / this.N;
+      const tol = Math.max(f * (Math.pow(2, P.tolCents / 1200) - 1), binHz);
+      const k0 = Math.max(1, Math.floor((f - tol) / binHz)), k1 = Math.min(frame.mags.length - 1, Math.ceil((f + tol) / binHz));
+      let a = 0;
+      for (let k = k0; k <= k1; k++) if (frame.mags[k] > a) a = frame.mags[k];
+      return a;
+    }
+    ampsAt(frame, midi, hz) {
+      const f0 = hz || midiToHz(midi), out = [0, 0, 0, 0, 0, 0];
+      for (let h = 1; h <= 6 && f0 * h <= 5000; h++) out[h - 1] = this.ampAt(frame, f0 * h);
+      return out;
+    }
+
     // フレーム内で midi の音がどれだけ鳴っているか
-    strength(frame, midi) {
-      const f0 = midiToHz(midi);
+    strength(frame, midi, hz) {
+      const f0 = hz || midiToHz(midi);
       const binHz = this.sr / this.N;
       const amps = [0, 0, 0, 0, 0, 0];
       const find = (f, mask) => {
@@ -227,9 +280,14 @@
         if (f > 5000) break;
         const a = find(f, h === 1);
         amps[h - 1] = a;
-        if (a > 0 && h <= 5) n++;
         if (a > maxA) maxA = a;
       }
+      // 倍音として数えるのは、はっきり出ているものだけ(ごく小さな山は雑音と区別できない)。
+      // そのフレームの雑音の高さ(全体の中央値)から十分に突き出ていることも求める。サーッという雑音の中の山を倍音と数えないため。
+      const promFloor = P.prom * (frame.med || 0);
+      maxA = 0;
+      for (let h = 0; h < 6; h++) { if (amps[h] < promFloor) amps[h] = 0; if (amps[h] > maxA) maxA = amps[h]; }
+      for (let h = 0; h < 6; h++) { if (amps[h] < P.harmFloor * maxA) amps[h] = 0; else if (amps[h] > 0 && h < 5) n++; }
       const wts = [1, 1, 0.8, 0.6, 0.5, 0.4];
       let S = 0;
       for (let h = 0; h < 6; h++) S += wts[h] * amps[h];
@@ -256,22 +314,28 @@
       return { before, after };
     }
 
-    _rise(o, midi) {
+    _rise(o, midi, hz) {
       const { before, after } = this._around(o);
-      const b = before ? this.strength(before, midi).amps : [0, 0, 0, 0, 0, 0];
+      const b = this.ampsAt(before, midi, hz);
       let best = null;
       for (const fr of after) {
-        const r = this.strength(fr, midi);
+        const r = this.strength(fr, midi, hz);
         if (r.present && (!best || r.S > best.S)) best = r;
       }
       if (!best) return { present: false, strength: 0, ratio: 0 };
       // 立ち上がり: はっきり出ている倍音のうち、弾く前から最も大きく伸びたもの。
       // 基音が他の音の倍音と重なっていると基音では測れないので、4 倍音まで見る。
-      let ratio = 0;
+      let ratio = 0, dmax = 0;
       for (let h = 0; h < 4; h++) {
         if (best.amps[h] >= 0.15 * best.maxA) ratio = Math.max(ratio, best.amps[h] / (b[h] + 1e-9));
       }
-      return { present: true, strength: best.S, ratio, a1: best.a1 };
+      // 弾き直し用: 6 倍音まで見て、はっきり出ている倍音がどれだけ伸びたか(弱く弾き直しても、減衰の速い高い倍音は伸びる)
+      let ratioAny = ratio;
+      for (let h = 0; h < 6; h++) {
+        dmax = Math.max(dmax, best.amps[h] - b[h]);
+        if (best.amps[h] >= 0.15 * best.maxA) ratioAny = Math.max(ratioAny, best.amps[h] / (b[h] + 1e-9));
+      }
+      return { present: true, strength: best.S, ratio, ratioAny, dmax, a1: best.a1 };
     }
 
     // midi の m 分の 1 の周波数の音(1 オクターブ下なら m=2)が、このオンセットで鳴らされたか。
@@ -279,12 +343,13 @@
     _lowerPlucked(o, lower, m, refAmp) {
       const { before, after } = this._around(o);
       if (!after.length) return false;
-      const b = before ? this.strength(before, lower).amps : [0, 0, 0, 0, 0, 0];
+      const b = this.ampsAt(before, lower);
       const a = this.strength(after[after.length - 1], lower).amps;
       let risen = 0;
       for (let h = 1; h <= 5; h++) {
         if (h % m === 0) continue;
-        if (a[h - 1] >= 0.1 * refAmp && a[h - 1] >= P.riseNew * b[h - 1]) risen++;
+        // 鳴り続けている低い音は、うなりで少し大きくなることがある。はっきり伸びたものだけを数える。
+        if (a[h - 1] >= 0.1 * refAmp && a[h - 1] >= P.lowerRise * b[h - 1] && a[h - 1] - b[h - 1] >= P.lowerShare * (o.rise || 0)) risen++;
       }
       return risen >= 2;
     }
@@ -292,9 +357,17 @@
     // オンセット o で midi の音が新しく鳴らされたか。
     // opts.mates: 同時に弾くはずの音 / opts.repeat: 直前に同じ音を弾いている / opts.lowest: 楽器の最低音
     testNote(o, midi, opts) {
-      const r = this._rise(o, midi);
-      if (!r.present) return { hit: false, strength: 0, ratio: 0 };
-      let hit = r.ratio >= (opts && opts.repeat ? P.riseRepeat : P.riseNew);
+      const hz = opts && opts.hz;       // 平均律からずれた高さをそのまま調べる時(検証ページ)
+      const r = this._rise(o, midi, hz);
+      if (!r.present) return { hit: false, strength: 0, ratio: 0, why: 'この音の倍音が出ていない' };
+      let why = '';
+      let hit = opts && opts.repeat ? r.ratioAny >= P.riseRepeat : r.ratio >= P.riseNew;
+      // 同じ音を弱く弾き直すと倍音は伸びない。ほかに伸びた音がなく(o.soft)、その音が鳴り続けていれば弾き直しとみなす。
+      if (o.soft) { const ok = r.ratioAny >= 0.6; return { hit: ok, soft: true, strength: r.strength, ratio: r.ratio, why: ok ? '' : '鳴っていない' }; }
+      if (!hit && opts && opts.repeat && r.ratioAny >= 0.6 && (o.sharp || 0) >= P.softRepeat) return { hit: true, strength: r.strength, ratio: r.ratio, why: '' };
+      // この音の倍音が、この弾き始めで実際に伸びていること。伸びがごく小さいなら、鳴ったのは別の音。
+      if (!hit) why = '倍音が伸びていない(比 ' + (opts && opts.repeat ? r.ratioAny : r.ratio).toFixed(2) + ')';
+      if (hit && r.dmax < P.noteShare * (o.rise || 0)) { hit = false; why = '伸びが小さい(全体の ' + Math.round((100 * r.dmax) / (o.rise || 1e-12)) + '%)'; }
       if (hit) {
         // 1 オクターブ下・12 度下・2 オクターブ下の音を弾くと、その倍音でこの音も鳴って見える。
         // 下の音が今まさに鳴らされていて、同時に弾く予定でもないなら、この音は弾いていないとみなす。
@@ -302,10 +375,12 @@
         for (const [k, m] of [[12, 2], [19, 3], [24, 4]]) {
           const lower = midi - k;
           if (lower < lowest || (opts && opts.mates && opts.mates.has(lower))) continue;
-          if (this._lowerPlucked(o, lower, m, r.a1 || r.strength)) { hit = false; break; }
+          // 同時に弾く音の中に、その「下の音」のさらに 1・2 オクターブ下や 12 度下があるなら、倍音はそちらのもの
+          if (opts && opts.mates && [12, 19, 24].some((d) => opts.mates.has(lower - d))) continue;
+          if (this._lowerPlucked(o, lower, m, r.a1 || r.strength)) { hit = false; why = '下の音(' + lower + ')を弾いた倍音'; break; }
         }
       }
-      return { hit, strength: r.strength, ratio: r.ratio };
+      return { hit, strength: r.strength, ratio: r.ratio, why };
     }
   }
 
@@ -488,13 +563,15 @@
       for (const p of top) for (let k = 1; k <= 8; k++) { const f = p.f / k; if (f >= 65 && f <= 1400) cands.push(f); }
       let frameBest = null, frameMax = 0; const scored = [];
       for (const f0 of cands) {
-        let S = 0, n = 0;
+        let S = 0, n = 0, fw = 0, ww = 0;
         for (let h = 1; h * f0 <= 3000 && h <= 24; h++) {
           const f = h * f0, tol = f * 0.02; let a = 0;
-          for (const p of strong) { if (p.f < f - tol) continue; if (p.f > f + tol) break; if (p.m > a) a = p.m; }
-          if (a > 0) { S += Math.sqrt(a / max); n++; }
+          let pf = 0;
+          for (const p of strong) { if (p.f < f - tol) continue; if (p.f > f + tol) break; if (p.m > a) { a = p.m; pf = p.f; } }
+          if (a > 0) { const w = Math.sqrt(a / max); S += w; n++; fw += w * (pf / h); ww += w; }
         }
-        scored.push({ f0, S, n }); if (S > frameMax) frameMax = S;
+        // 基音の高さは、そろった倍音それぞれから逆算した値の平均にする(1 本のピークだけから決めるとずれやすい)
+        scored.push({ f0: ww > 0 ? fw / ww : f0, S, n }); if (S > frameMax) frameMax = S;
       }
       for (const c of scored) if (c.S >= 0.85 * frameMax && c.n >= 2 && (!frameBest || c.f0 > frameBest.f0)) frameBest = c;
       if (frameBest && (!best || frameBest.S > best.S)) best = frameBest;

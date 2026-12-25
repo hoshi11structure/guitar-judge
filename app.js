@@ -348,6 +348,8 @@
     const k = rate(), lat = (db.settings.lat || 0) / 1000;
     const notes = rv.idx.map((i) => ({ id: song.notes[i].id, idx: i, t: ui.tv[i], midi: song.notes[i].midi, string: song.notes[i].string }));
     const an = new D.StreamAnalyzer(mic.sr);
+    // 前回の「はっきり弾いた音の大きさ」を引き継ぐ(最初の音が鳴る前の物音を、弾いた音と取り違えないため)。半分から始める。
+    if (db.settings.pluckRef > 0) an.pluckRef = db.settings.pluckRef * 0.5;
     const judge = new D.TempoJudge(notes, { speed: k });
     const r = run = { kind: 'judge', mic, an, judge, notes, rv, seen: new Set(), combo: 0, maxCombo: 0, p0: null, startedAt: performance.now(), k };
     judge.onChange = () => {
@@ -409,6 +411,7 @@
       else { if (res.dt > 0.07) rec.late.push(n.idx); else if (res.dt < -0.07) rec.early.push(n.idx); if (res.weak) rec.weak.push(n.idx); }
     }
     rec.total = Math.round(total / r.notes.length);
+    if (r.an.pluckRef > 0) db.settings.pluckRef = r.an.pluckRef;
     ST.addRun(song, rec); saveDb();
     $('r-total').textContent = String(rec.total);
     $('r-hit').textContent = `${sum.hit}/${r.notes.length}`;

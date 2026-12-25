@@ -1,4 +1,4 @@
-// test.js: 実機検証ページ(4回目)。ギターの各弦の聞き取りだけを確かめる。弾くたびに、聞こえた高さと大きさを出す。
+// test.js: 実機検証ページ(5回目)。ギターの各弦の聞き取りだけを確かめる。弾くたびに、聞こえた高さと大きさを出す。
 (function () {
   'use strict';
   const D = self.GT_DSP;
@@ -9,13 +9,13 @@
   const clock = () => new Date().toLocaleTimeString('ja-JP');
   const OPEN = [40, 45, 50, 55, 59, 64];
   const MAX_REC = 40;                   // 録音の上限(秒)
-  const VERSION = '4回目用 (12/26 b)';
+  const VERSION = '5回目用 (12/26 c)';
 
   const ua = navigator.userAgent;
   const device = /iPad/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1) ? 'iPad' : /iPhone/.test(ua) ? 'iPhone' : 'その他';
   $('f-device').textContent = `版: ${VERSION} / この端末: ${device}` + (device === 'iPad' ? '' : '(本番で使うのはiPadです。iPadで開き直してください)');
 
-  const state = { events: [], series: [], mic: { label: null, inputs: [], sr: null, error: null }, strings: OPEN.map(() => ({ result: '未', tries: 0 })), plucks: [], quiet: null, loud: null };
+  const state = { events: [], series: [], ignored: 0, mic: { label: null, inputs: [], sr: null, error: null }, strings: OPEN.map(() => ({ result: '未', tries: 0 })), plucks: [], quiet: null, loud: null };
   const note = (text) => { state.events.push(`${clock()} ${text}`); report(); };
 
   // ---------- マイク ----------
@@ -75,6 +75,7 @@
     mic.stream.getTracks().forEach((t) => t.stop());
     mic.ctx.close().catch(() => {});
     lastRec = mic.rec.length ? { chunks: mic.rec, len: mic.recLen, sr: mic.ctx.sampleRate } : lastRec;
+    state.dropped = mic.an.dropped;
     mic = null;
     if (navigator.audioSession) { try { navigator.audioSession.type = 'playback'; } catch (e) { /* 指定できない端末 */ } }
     note('マイク停止');
@@ -108,22 +109,36 @@
     let peak = 0;
     for (const p of mic.peaks) if (p.t >= o.t - 0.03 && p.t <= o.t + 0.3 && p.peak > peak) peak = p.peak;
     const level = db(peak);
-    if (state.loud == null || level > state.loud) state.loud = level;
     const frames = an.frames.filter((f) => f.t >= o.t + 0.17 && f.t <= o.t + 0.3);
     const g = D.guessPitch(frames);
-    const rec = { at: clock(), level, quiet: state.quiet, hz: g ? Math.round(g.hz * 10) / 10 : null, name: g ? noteName(g.midi) : null, cents: g ? g.cents : null, target: null, hit: null, ratio: null };
+    // 「弾いた音」として扱うのは、高さが読めて、その高さの倍音がこの瞬間にはっきり立ち上がったものだけ。
+    // 余韻のゆらぎや小さな物音は数だけ数えて、画面には出さない。
+    const clear = g ? test(g.midi, { hz: g.hz, mates: new Set() }) : null;
+    const isPluck = !!clear && clear.hit && !clear.soft && clear.ratio >= 1.5 && o.rel >= 0.2;
+    const onTarget = stringIdx >= 0 && stringIdx < 6;
+    const r = onTarget ? test(OPEN[stringIdx], { mates: new Set(), repeat: false }) : null;
+    const hit = !!r && r.hit && !r.soft;
+    if (!isPluck && !hit) { state.ignored++; report(); return; }
+    if (state.loud == null || level > state.loud) state.loud = level;
+    const rec = { at: clock(), level, hz: g ? Math.round(g.hz * 10) / 10 : null, name: g ? noteName(g.midi) : null, target: null, hit: null, dev: null, why: '', rel: Math.round(20 * Math.log10(Math.max(o.rel, 1e-6))), sharp: Math.round(o.sharp * 100) / 100 };
     const last = frames[frames.length - 1];
     rec.peaks = last ? last.peaks.slice().sort((a, b) => b.m - a.m).slice(0, 6).sort((a, b) => a.f - b.f).map((p) => `${Math.round(p.f)}:${db(p.m)}`).join(' ') : '';
-    if (stringIdx >= 0 && stringIdx < 6) {
-      const r = test(OPEN[stringIdx], { mates: new Set(), repeat: false });
-      rec.target = `${6 - stringIdx}弦`; rec.hit = r.hit; rec.ratio = Math.min(99, Math.round(r.ratio * 10) / 10);
+    let text;
+    if (onTarget) {
+      const want = D.midiToHz(OPEN[stringIdx]), label = `${6 - stringIdx}弦`;
+      rec.target = label; rec.hit = hit; rec.why = r.why || '';
+      rec.dev = g ? Math.round(1200 * Math.log2(g.hz / want)) : null;
       state.strings[stringIdx].tries++;
-      if (r.hit) { state.strings[stringIdx].result = '○'; nextString(); }
-    }
-    state.plucks.push(rec); if (state.plucks.length > 60) state.plucks.shift();
-    $('heard').textContent = g ? `${rec.name} ${rec.hz}Hz` : '高さ不明';
+      if (hit) text = `${label} ○ 合っています` + (rec.dev != null && Math.abs(rec.dev) < 100 ? `(${rec.dev >= 0 ? '+' : ''}${rec.dev}セント)` : '');
+      else if (rec.dev == null) text = `${label} × 高さを読めませんでした`;
+      else if (Math.abs(rec.dev) <= 300) text = `${label} × ${Math.abs(rec.dev)}セント${rec.dev < 0 ? '低い' : '高い'}(聞こえた音 ${rec.hz}Hz、合わせる高さ ${want.toFixed(1)}Hz)`;
+      else text = `${label} × 別の音です(聞こえた音 ${rec.name} ${rec.hz}Hz)`;
+      if (hit) { state.strings[stringIdx].result = '○'; nextString(); }
+    } else text = g ? `${rec.name} ${rec.hz}Hz` : '高さ不明';
+    state.plucks.push(rec); if (state.plucks.length > 80) state.plucks.shift();
+    $('heard').textContent = text;
     const li = document.createElement('li');
-    li.textContent = `${rec.at} 大きさ ${level}dB / ` + (g ? `${rec.name} ${rec.hz}Hz(${rec.cents >= 0 ? '+' : ''}${rec.cents}セント)` : '高さ不明') + (rec.target ? ` / ${rec.target}として ${rec.hit ? '○' : '×'}` : '');
+    li.textContent = `${rec.at} 大きさ ${level}dB / ${text}`;
     const log = $('log'); log.prepend(li); while (log.children.length > 8) log.lastElementChild.remove();
     report();
   }
@@ -142,7 +157,7 @@
   }
   $('btn-strings').addEventListener('click', async () => {
     try { await openMic(); } catch (e) { state.mic.error = e.name || e.message; $('f-level').textContent = '入力: ' + micMessage(e); note('マイク失敗 ' + state.mic.error); return; }
-    state.strings = OPEN.map(() => ({ result: '未', tries: 0 })); state.plucks = []; state.loud = null; state.series = [];
+    state.strings = OPEN.map(() => ({ result: '未', tries: 0 })); state.plucks = []; state.loud = null; state.series = []; state.ignored = 0;
     mic.rec = []; mic.recLen = 0; mic.listening = true; stringIdx = 0;
     $('log').textContent = ''; $('heard').textContent = '–';
     $('btn-skip').disabled = false; $('btn-end').disabled = false; $('btn-save').disabled = true;
@@ -181,15 +196,16 @@
   // ---------- 3. 結果 ----------
   function report() {
     const s = state, L = [];
-    L.push(`【実機検証の結果(4回目)】 版: ${VERSION}`);
+    L.push(`【実機検証の結果(5回目)】 版: ${VERSION}`);
     L.push(`端末: ${device} / 画面: ${screen.width}×${screen.height} / ブラウザ: ${(ua.match(/(CriOS|Version|Chrome|Firefox)\/[\d.]+/) || [ua.slice(0, 60)])[0]}`);
     L.push(`マイク: ${s.mic.label || '未使用'}${s.mic.sr ? ' / ' + s.mic.sr + 'Hz' : ''}${s.mic.settings ? ' / ' + s.mic.settings : ''}${s.mic.error ? ' / 失敗=' + s.mic.error : ''}`);
     L.push(`入力の候補: ${s.mic.inputs.join(' / ') || '-'}`);
     L.push(`入力の大きさ: 静かな時 ${s.quiet == null ? '-' : s.quiet + 'dB'} / 弾いた時の最大 ${s.loud == null ? '-' : s.loud + 'dB'}`);
     L.push(`入力の推移(約2秒ごとの最大, dB): ${s.series.join(' ') || '-'}`);
     L.push(`開放弦: ${s.strings.map((x, i) => `${6 - i}弦${x.result}(${x.tries}回)`).join(' ')}`);
-    L.push('--- 弾いた音(時刻 / 大きさ / 聞こえた高さ / 目標と判定 / 強い成分 Hz:dB) ---');
-    for (const p of s.plucks) L.push(`${p.at} ${p.level}dB ${p.hz ? `${p.name} ${p.hz}Hz ${p.cents >= 0 ? '+' : ''}${p.cents}c` : '高さ不明'}${p.target ? ` ${p.target}${p.hit ? '○' : '×'} 比${p.ratio}` : ''} [${p.peaks}]`);
+    L.push(`余韻・物音として無視した数: ${s.ignored}(画面に出す前) + ${mic ? mic.an.dropped : s.dropped || 0}(検出の段階)`);
+    L.push('--- 弾いた音(時刻 / 大きさ / 聞こえた高さ / 目標と判定・ずれ / 伸び・鋭さ / 強い成分 Hz:dB) ---');
+    for (const p of s.plucks) L.push(`${p.at} ${p.level}dB ${p.hz ? `${p.name} ${p.hz}Hz` : '高さ不明'}${p.target ? ` ${p.target}${p.hit ? '○' : '×'}${p.dev != null ? ` ${p.dev >= 0 ? '+' : ''}${p.dev}c` : ''}${p.why ? `(${p.why})` : ''}` : ''} 伸び${p.rel}dB 鋭さ${p.sharp} [${p.peaks}]`);
     L.push('--- 経過 ---');
     L.push(...s.events);
     $('report').value = L.join('\n');

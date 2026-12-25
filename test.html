@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>実機検証(4回目) - ギター演奏判定</title>
+<title>実機検証(5回目) - ギター演奏判定</title>
 <link rel="icon" href="data:,">
 <style>
 /* --- パレット(文脈を持たない色。役割トークンだけが参照する) --- */
@@ -171,14 +171,14 @@ legend{font:var(--text-label);padding:0;margin-bottom:var(--space-8)}
 <body>
 <main>
 <header>
-  <h1>実機検証(4回目)</h1>
-  <p class="note">iPadで、ギターを手元に置いて行ってください。確かめるのは、ギターの各弦を聞き取れるかだけです。下の「版」が「4回目用」になっていなければ、ページを読み込み直してください。</p>
+  <h1>実機検証(5回目)</h1>
+  <p class="note">iPadで、ギターをチューニングしてから行ってください。確かめるのは、ギターの各弦を正しく聞き取れるかだけです。下の「版」が「5回目用」になっていなければ、ページを読み込み直してください。</p>
   <p class="fact" id="f-device"></p>
 </header>
 
 <section aria-labelledby="h2s">
   <h2 id="h2s">1. ギターを聞き取れるか</h2>
-  <p class="note">iPadをいつも練習する位置に置き、「聞き取りを始める」を押します。枠で囲まれた弦の開放弦を、1本ずつはっきり弾いてください。合えば次の弦へ進みます。3回弾いても進まなければ「飛ばす」を押してください。6本終わった後は、好きな音を弾くと聞こえた高さが出続けます。</p>
+  <p class="note">iPadをいつも練習する位置に置き、「聞き取りを始める」を押します。枠で囲まれた弦の開放弦を、1本ずつはっきり弾いてください。1回弾くと1行出ます。合えば○が付いて次の弦へ進み、ずれていれば何セント低いか高いかが出ます。合わせても進まなければ「飛ばす」を押してください。6本終わった後は、好きな音を弾くと聞こえた高さが出ます。余韻や小さな物音では何も出ないのが正しい動きです。</p>
   <div class="row">
     <button class="btn primary" id="btn-strings" type="button">聞き取りを始める</button>
     <button class="btn" id="btn-skip" type="button" disabled>飛ばす</button>
@@ -200,7 +200,7 @@ legend{font:var(--text-label);padding:0;margin-bottom:var(--space-8)}
   <p class="status" id="f-copy" role="status"></p>
 </section>
 </main>
-<script src="dsp.js?v=1226b"></script>
-<script src="test.js?v=1226b"></script>
+<script src="dsp.js?v=1226c"></script>
+<script src="test.js?v=1226c"></script>
 </body>
 </html>
