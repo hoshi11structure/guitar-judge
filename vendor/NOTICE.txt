@@ -1,0 +1,9 @@
+このフォルダにある、ほかの人が作ったソフトウェア(中身は変えていません)
+
+- pitchy.js: pitchy 4.1.0 (MIT License, Ian Johnson) と fft.js 4.0.4 (MIT License, Fedor Indutny) を1ファイルにまとめたもの。
+  https://github.com/ianprime0509/pitchy / https://github.com/indutny/fft.js
+  ライセンス全文: LICENSE-pitchy.txt / LICENSE-fft.js.txt
+- basic-pitch.js: @spotify/basic-pitch 1.0.1 (Apache License 2.0, Spotify AB) と @tensorflow/tfjs 4.22.0 (Apache License 2.0, Google LLC) を1ファイルにまとめたもの。
+  https://github.com/spotify/basic-pitch-ts / https://github.com/tensorflow/tfjs
+  ライセンス全文: LICENSE-basic-pitch.txt (Apache License 2.0。tfjs も同じ条文)
+- basic-pitch-model/: Basic Pitch の学習済みモデル(@spotify/basic-pitch 1.0.1 に同梱のもの。Apache License 2.0)
