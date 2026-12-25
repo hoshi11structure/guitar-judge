@@ -7,7 +7,7 @@
   'use strict';
   const { PitchDetector } = self.Pitchy;
   const $ = (id) => document.getElementById(id);
-  const VERSION = '6回目用 (12/26 d)';
+  const VERSION = '6回目用 (12/26 e)';
   const CLARITY = 0.9, MIN_HZ = 60, MAX_HZ = 1400, INTERVAL = 50, MAX_REC = 40;
   const NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
   const OPEN = [{ s: 6, midi: 40 }, { s: 5, midi: 45 }, { s: 4, midi: 50 }, { s: 3, midi: 55 }, { s: 2, midi: 59 }, { s: 1, midi: 64 }];
@@ -89,7 +89,7 @@
     const proc = ctx.createScriptProcessor(2048, 1, 1), mute = ctx.createGain(); mute.gain.value = 0;
     src.connect(proc); proc.connect(mute); mute.connect(ctx.destination);
     state.mic.label = track.label; state.mic.sr = ctx.sampleRate; state.mic.buf = size;
-    track.onmute = () => note('マイクの音が止められた(mute)'); track.onunmute = () => note('マイクの音が戻った(unmute)'); track.onended = () => note('マイクが切れた(ended)');
+    track.onmute = () => { note('マイクの音が止められた(mute)'); $('f-read').textContent = 'マイクの音が止められました。「終える」を押してから、もう一度「始める」を押してください。'; }; track.onunmute = () => note('マイクの音が戻った(unmute)'); track.onended = () => note('マイクが切れた(ended)');
     const m = { ctx, stream, src, analyser, proc, detector: PitchDetector.forFloat32Array(size), input: new Float32Array(size), rec: [], recLen: 0, peak: 0, quietHist: [], timer: 0, cur: null, lastShown: 0 };
     proc.onaudioprocess = (ev) => {
       const b = ev.inputBuffer.getChannelData(0); let pk = 0, sq = 0;
@@ -149,13 +149,13 @@
     $('note').textContent = `${noteName(midi)}  ${hz.toFixed(1)}Hz`;
     const dot = $('cents-bar').firstElementChild; dot.style.display = 'block'; dot.style.left = (50 + cents) + '%';
     $('f-read').textContent = `${noteName(midi)} から ${signed(cents)}セント / はっきり度 ${clarity.toFixed(2)}`;
-    $('f-string').textContent = Math.abs(op.c) <= 300 ? `いちばん近い開放弦: ${op.o.s}弦(${noteName(op.o.midi)} ${hzOf(op.o.midi).toFixed(1)}Hz)より ${Math.abs(Math.round(op.c))}セント${op.c < 0 ? '低い' : '高い'}` : '開放弦の高さからは離れています';
+    $('f-string').textContent = Math.abs(op.c) <= 100 ? `${op.o.s}弦の開放(${noteName(op.o.midi)} ${hzOf(op.o.midi).toFixed(1)}Hz)より ${Math.abs(Math.round(op.c))}セント${op.c < 0 ? '低い' : '高い'}` : 'どの開放弦の高さからも半音以上離れています(合っている弦なら、ここに弦の番号が出ます)';
     if (mic.cur.hz.length === 3) { mic.cur.logged = document.createElement('li'); const log = $('log'); log.prepend(mic.cur.logged); while (log.children.length > 10) log.lastElementChild.remove(); }
     if (mic.cur.logged) mic.cur.logged.textContent = lineOf(summarize(mic.cur));
   }
   function summarize(c) {
     const hz = median(c.hz), midiF = 69 + 12 * Math.log2(hz / 440), midi = Math.round(midiF), op = nearestOpen(hz);
-    return { at: c.at, hz: Math.round(hz * 10) / 10, name: noteName(midi), cents: Math.round((midiF - midi) * 100), clarity: Math.round(median(c.cl) * 100) / 100, level: db(Math.max(...c.pk)), n: c.hz.length, lo: Math.round(Math.min(...c.hz) * 10) / 10, hi: Math.round(Math.max(...c.hz) * 10) / 10, open: Math.abs(op.c) <= 300 ? `${op.o.s}弦${signed(Math.round(op.c))}c` : '-' };
+    return { at: c.at, hz: Math.round(hz * 10) / 10, name: noteName(midi), cents: Math.round((midiF - midi) * 100), clarity: Math.round(median(c.cl) * 100) / 100, level: db(Math.max(...c.pk)), n: c.hz.length, lo: Math.round(Math.min(...c.hz) * 10) / 10, hi: Math.round(Math.max(...c.hz) * 10) / 10, open: Math.abs(op.c) <= 100 ? `${op.o.s}弦${signed(Math.round(op.c))}c` : '半音以上離れている' };
   }
   const lineOf = (s) => `${s.at} ${s.name} ${s.hz}Hz(${signed(s.cents)}セント) / 開放弦 ${s.open} / はっきり度 ${s.clarity} / 大きさ ${s.level}dB / ${(s.n * INTERVAL / 1000).toFixed(1)}秒`;
   function finishNote() {
