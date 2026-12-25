@@ -64,9 +64,19 @@
 
   // ---------- マイク ----------
   let mic = null;
+  // マイクを開けなかった理由を、対処が分かる言葉にする
+  function micMessage(e) {
+    const n = (e && e.name) || '';
+    if (n === 'NotAllowedError' || n === 'SecurityError') return 'マイクが許可されていません。iPadの「設定」でChrome(またはSafari)のマイクをオンにし、このページを開き直して、聞かれたら「許可」を選んでください。';
+    if (n === 'NotFoundError' || n === 'OverconstrainedError') return 'マイクが見つかりませんでした。イヤホンをつなぎ直すか外してから、もう一度押してください。';
+    if (n === 'NotReadableError' || n === 'AbortError') return 'マイクをほかのアプリが使っているようです。通話や録音のアプリを閉じてから、もう一度押してください。';
+    return 'マイクを使えませんでした(' + (n || (e && e.message) || '理由不明') + ')。ページを開き直してから、もう一度押してください。';
+  }
   async function openMic() {
     if (mic) return mic;
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw new Error('この環境ではマイクを使えません');
+    // マイクを止めた時に音声モードを再生専用にしているので、開く前に元へ戻す(戻さないと2回目から開けない)
+    if (navigator.audioSession) { try { navigator.audioSession.type = 'auto'; } catch (e) { /* 指定できない端末 */ } }
     const base = { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
     let stream = await navigator.mediaDevices.getUserMedia({ audio: base });
     let track = stream.getAudioTracks()[0];
@@ -107,7 +117,7 @@
     note('マイク停止');
   }
   $('btn-mic').addEventListener('click', async () => {
-    try { await openMic(); } catch (e) { state.mic.error = e.name || e.message; $('f-mic').textContent = 'マイク: 使えませんでした。ブラウザの設定で、このページにマイクを許可してください。'; note('マイク失敗 ' + state.mic.error); }
+    try { await openMic(); } catch (e) { state.mic.error = e.name || e.message; $('f-mic').textContent = 'マイク: ' + micMessage(e); note('マイク失敗 ' + state.mic.error); }
   });
   $('btn-stop').addEventListener('click', () => { endListening(); closeMic(); if (player && player.unMute) { player.unMute(); player.playVideo(); } });
 
@@ -170,7 +180,7 @@
     paintStrings();
   }
   $('btn-strings').addEventListener('click', async () => {
-    try { await openMic(); } catch (e) { state.mic.error = e.name || e.message; $('f-level').textContent = '入力: マイクを使えませんでした。ブラウザの設定で、このページにマイクを許可してください。'; note('マイク失敗 ' + state.mic.error); return; }
+    try { await openMic(); } catch (e) { state.mic.error = e.name || e.message; $('f-level').textContent = '入力: ' + micMessage(e); note('マイク失敗 ' + state.mic.error); return; }
     if (player && player.pauseVideo) player.pauseVideo();
     state.strings = OPEN.map(() => ({ result: '未', tries: 0 })); state.plucks = []; state.loud = null;
     mic.rec = []; mic.recLen = 0; mic.listening = true; stringIdx = 0;

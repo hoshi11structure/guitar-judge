@@ -136,9 +136,18 @@
       if (!on && wake) { await wake.release(); wake = null; }
     } catch (e) { wake = null; }
   }
-  const MIC_HELP = 'マイクを使えませんでした。ブラウザの設定で、このページにマイクを許可してください。';
+  // マイクを開けなかった理由を、対処が分かる言葉にする
+  function micMessage(e) {
+    const n = (e && e.name) || '';
+    if (n === 'NotAllowedError' || n === 'SecurityError') return 'マイクが許可されていません。iPadの「設定」でChrome(またはSafari)のマイクをオンにし、このページを開き直して、聞かれたら「許可」を選んでください。';
+    if (n === 'NotFoundError' || n === 'OverconstrainedError') return 'マイクが見つかりませんでした。イヤホンをつなぎ直すか外してから、もう一度押してください。';
+    if (n === 'NotReadableError' || n === 'AbortError') return 'マイクをほかのアプリが使っているようです。通話や録音のアプリを閉じてから、もう一度押してください。';
+    return 'マイクを使えませんでした(' + (n || (e && e.message) || '理由不明') + ')。ページを開き直してから、もう一度押してください。';
+  }
   async function openMic() {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw new Error('nomic');
+    // マイクを止めた時に音声モードを再生専用にしているので、開く前に元へ戻す(戻さないと2回目から開けない)
+    if (navigator.audioSession) { try { navigator.audioSession.type = 'auto'; } catch (e) { /* 指定できない端末 */ } }
     const base = { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
     let stream = await navigator.mediaDevices.getUserMedia({ audio: base });
     let track = stream.getAudioTracks()[0];
@@ -326,7 +335,7 @@
     if (!rv) { setStatus('st-main', 'この範囲には音がありません。', 'err'); return; }
     if (needTap()) return;
     let mic;
-    try { mic = await openMic(); } catch (e) { setStatus('st-main', MIC_HELP, 'err'); return; }
+    try { mic = await openMic(); } catch (e) { setStatus('st-main', micMessage(e), 'err'); return; }
     const k = rate(), lat = (db.settings.lat || 0) / 1000;
     const notes = rv.idx.map((i) => ({ id: song.notes[i].id, idx: i, t: ui.tv[i], midi: song.notes[i].midi, string: song.notes[i].string }));
     const an = new D.StreamAnalyzer(mic.sr);
@@ -427,7 +436,7 @@
     if (needTap()) { setStatus('st-sync', $('st-main').textContent); return; }
     if (!hasVideo()) { setStatus('st-sync', '動画を読み込めていません。', 'err'); return; }
     let mic;
-    try { mic = await openMic(); } catch (e) { setStatus('st-sync', MIC_HELP, 'err'); return; }
+    try { mic = await openMic(); } catch (e) { setStatus('st-sync', micMessage(e), 'err'); return; }
     const notes = song.notes.filter((n) => n.string).map((n) => ({ id: n.id, t: n.t, midi: n.midi }));
     const an = new D.StreamAnalyzer(mic.sr);
     const judge = new D.FollowJudge(notes, { lookahead: 2 });
